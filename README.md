@@ -410,3 +410,46 @@ pendant tout le déplacement. Pour revenir à l'ancienne méthode : `--detecteur
 Messages propres à YOLO : `aucune tige au pied prevu`, `tige peu sure`, `plusieurs tiges
 candidates`, `pointe non visible` (décaler la caméra), `pointe pas alignee avec le pied`
 (tige penchée ou autre objet).
+
+## 10. Test avec la caméra TENUE À LA MAIN (`main_libre.py`)
+
+Pour tester sans support fixe. Une **planche A4** porte une grande zone noire, où l'on
+plante le stylo, et 8 marqueurs ArUco sur les côtés. À chaque image, les marqueurs donnent la
+**position et l'orientation exactes de la caméra**, donc la main peut bouger et pencher. La
+pointe est cherchée sur la verticale du pied, puis **triangulée** avec toutes les images. Le
+programme indique aussi si le stylo penche ; un stylo penché donne INCERTAIN, jamais une
+fausse mesure.
+
+Résultats sur images de synthèse (`test_main_libre.py`) : 77,5 → 77,99 (COURT),
+80 → 80,45 (INCERTAIN), 82,5 → 82,97 (OK), 100 → 100,42 (OK), stylo penché de 3° → rejeté.
+Le biais de +0,45 mm vient de la finesse de la pointe : il s'enlève avec la touche **c** et
+un objet de référence.
+
+1. **Imprimer** `planche_main_libre_A4.png` à 100 %. Mesure la barre « 100 mm » au bas de la
+   feuille, par exemple 100,4 mm. Pose la feuille **bien à plat** (scotchée sur la table).
+2. **Calibrer la caméra**, une seule fois :
+   `./.venv-ia/bin/python main_libre.py --calibrer --echelle 100.4`. Filme la planche sous
+   15 angles différents (penchée, dans les coins de l'image, de près, de loin) en appuyant sur
+   **ESPACE** à chaque angle, puis sur **c**. L'erreur affichée doit être inférieure à 1 px.
+3. **Planter le stylo** (opaque, de couleur, pas noir) **bien vertical**, pointe en haut, au
+   croisement des repères blancs, avec de la pâte à fixe. Mesure sa hauteur au-dessus de la
+   feuille.
+4. **Mesurer** :
+   `./.venv-ia/bin/python main_libre.py --echelle 100.4 --vrai 80`. Tiens la caméra à environ
+   20 cm, **du côté du texte « camera de CE cote »**, en visant le stylo **de biais (15 à 45°)**.
+   Les marqueurs des deux côtés doivent rester visibles. Tourne lentement d'un côté à l'autre :
+   l'« ouverture » doit dépasser 12°. Appuie sur **m** pour enregistrer le résultat et **x**
+   pour recommencer.
+5. **Calibrer la pointe** (une fois, avec un objet de hauteur exacte) :
+   `./.venv-ia/bin/python main_libre.py --echelle 100.4 --ref 80.0`, attends un résultat, puis
+   appuie sur **c**.
+6. **Analyser** : `./.venv-ia/bin/python main_libre.py --analyser`.
+
+À l'écran :
+* cadres magenta : marqueurs vus ;
+* trait cyan : verticale du pied ;
+* trait jaune : silhouette suivie ;
+* rond rouge + `h~80.5` : pointe trouvée.
+
+Si l'image est refusée, le texte en haut en donne la raison, par exemple « caméra trop
+verticale : pencher davantage » ou « fond hors de la zone noire ».
