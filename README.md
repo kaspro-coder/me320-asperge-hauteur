@@ -351,8 +351,8 @@ pointe invisible). **u** annule, **n** ou **ESPACE** enregistre et passe à l'im
 asperges, jamais les mains ni les règles. Compte environ 5 s par image.
 
 ### 9.3 Entraîner sur SCITAS (cluster Kuma, GPU)
-Une fois depuis le Mac, envoie le projet avec tes photos (remplace `GASPAR` par ton nom
-d'utilisateur EPFL) :
+Connecte-toi au **VPN EPFL** (ou au réseau du campus) : Kuma n'est pas joignable sans. Puis,
+depuis le Mac, envoie le projet avec tes photos :
 ```bash
 rsync -av --exclude '.venv-ia' --exclude 'dataset/yolo' ~/webcam-test/asperge/ kasbane@kuma.hpc.epfl.ch:/scratch/kasbane/asperge/
 ssh kasbane@kuma.hpc.epfl.ch
