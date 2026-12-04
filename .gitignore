@@ -7,3 +7,8 @@ mesures.csv
 photo_*.png
 .DS_Store
 .venv-ia/
+dataset/
+modeles/
+*.pt
+dataset_synth/
+scitas/yolo_*.out

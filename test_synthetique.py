@@ -13,6 +13,7 @@ socle noir sur fond blanc. Le test échoue si une asperge <= 80 mm donne "OK".
 
     ~/webcam-test/bin/python test_synthetique.py           # tous les scénarios (~2 min)
     ~/webcam-test/bin/python test_synthetique.py rapide    # seulement 77.5 / 80 / 82.5
+    ~/webcam-test/bin/python test_synthetique.py yolo      # avec le détecteur YOLO-pose
 """
 import sys
 import numpy as np
@@ -69,7 +70,7 @@ def rendre(cfg, sc, Tx, Ty, rng, ident=3):
             r = 5.0 if zh < h_t - 15 else max(0.25, 5.0 * (h_t - zh) / 15)
             Z = H - zh
             p = proj(ex, sc.get("erreur_pied_y", 0.0), Z)
-            coul = COUL_TIGE
+            coul = tuple(int(v) for v in sc.get("couleur", COUL_TIGE))
             if sc.get("corps_invisible") and zh < h_t - 12:
                 coul = COUL_SOCLE[sc["socle"]] if zh < 3 else COUL_FOND[sc["fond"]]
             cv2.circle(img, tuple(np.int32(p * 16)), max(1, int(F * r / Z * 16)), coul, -1, cv2.LINE_AA, shift=4)
@@ -86,6 +87,7 @@ def un_passage(sc, rng):
     cfg = dict(ah.CONFIG_DEFAUT)
     cfg["offset_tige_mm"] = [-22.0, 0.0]
     cfg["couleur_socle"] = sc["mode"]
+    cfg.update(CFG_EN_PLUS)
     mes = ah.Mesureur(cfg)
     sens = sc.get("sens", +1)
     ys = list(-sens * 30 * (1 - np.linspace(0, 1, 45) ** 1.7)) + [0.0] * 25   # vitesse irrégulière, arrêt
@@ -99,6 +101,9 @@ def un_passage(sc, rng):
             res = mes.evaluer(p) + (p,)
         t += 1 / 30 + rng.uniform(0, 0.01)
     return res
+
+
+CFG_EN_PLUS = {}     # ex. {"detecteur": "yolo"} via l'argument "yolo"
 
 
 def base(**kw):
@@ -133,7 +138,10 @@ SCENARIOS_PIEGES = [
 
 
 if __name__ == "__main__":
-    rapide = len(sys.argv) > 1 and sys.argv[1] == "rapide"
+    rapide = "rapide" in sys.argv[1:]
+    if "yolo" in sys.argv[1:]:
+        CFG_EN_PLUS["detecteur"] = "yolo"
+        print("Détecteur : YOLO-pose")
     liste = SCENARIOS if rapide else SCENARIOS + SCENARIOS_PIEGES
     rng = np.random.default_rng(7)
     dangers, ecarts = 0, 0

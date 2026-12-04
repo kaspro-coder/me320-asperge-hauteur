@@ -97,6 +97,14 @@ CONFIG_DEFAUT = {
     "controle_pointe_px": 6,       # contrôle de finesse de la pointe sur 6 px...
     "largeur_pointe_max": 2.2,     # ...largeur max = 2.2 x 6 px (bord arrondi de tige : ~40 px)
     "marge_bord_px": 15,           # pointe rejetée si elle touche le bord de l'image
+    # --- détecteur de pied/pointe : "classique" (seuillage) ou "yolo" (modèle entraîné) ---
+    "detecteur": "classique",
+    "modele_yolo": "modeles/asperge_pose.pt",
+    "yolo_imgsz": 640,
+    "yolo_conf_min": 0.4,          # confiance minimale de la détection "asperge"
+    "yolo_conf_point_min": 0.5,    # confiance minimale du pied et de la pointe
+    "alignement_max_mm": 4.0,      # écart max de la pointe à la droite centre->pied (mm, socle)
+    "affiner_pointe_yolo": True,   # affiner la pointe YOLO sur la silhouette locale
     # --- estimation ---
     "n_images_min": 8,
     "etendue_min_px": 80,          # déplacement minimal du marqueur pendant le passage
@@ -425,6 +433,13 @@ class Mesureur:
         self.vues_manuelles = {}   # id -> liste de (M, P) moyennés
         self.c = None
         self.diags = {}            # id -> diagnostic de l'image actuelle (affichage)
+        self.yolo, self.yolo_dets = None, []
+        if cfg.get("detecteur") == "yolo":
+            import yolo_asperge
+            chemin = cfg["modele_yolo"]
+            if not os.path.isabs(chemin):
+                chemin = os.path.join(DOSSIER, chemin)
+            self.yolo = yolo_asperge.DetecteurYolo(chemin, cfg["yolo_imgsz"], conf_min=0.1)
         H = cfg["H_objectif_socle_mm"]
         if H <= cfg["hauteur_max_mm"] + 20:
             raise ValueError(f"H = {H} mm est trop petit : il faut H > {cfg['hauteur_max_mm'] + 20} mm")
@@ -474,6 +489,8 @@ class Mesureur:
           5. l'extrémité est fine (sinon la pointe est cachée) ;
           6. la hauteur estimée sur cette seule image est plausible (55-110 mm ± 15).
         Retourne (pointe ou None, raison du rejet, diag pour l'affichage)."""
+        if self.yolo is not None:
+            return self.detecter_pointe_yolo(img, coins, masque_marqueurs)
         cfg = self.cfg
         h_img, w_img = img.shape[:2]
         c = self.c
@@ -604,6 +621,99 @@ class Mesureur:
             return None, f"point suivi trop haut (h~{h_img_mm:.0f} mm) : objet parasite ?", diag
         return pointe, "", diag
 
+    # -- variante YOLO-pose -------------------------------------------------
+    def detecter_pointe_yolo(self, img, coins, masque_marqueurs):
+        """Le modèle donne pied et pointe ; on garde les mêmes contrôles géométriques :
+        pied près du pied prévu, une seule tige candidate, points sûrs, pointe alignée
+        sur la droite centre optique -> pied, hauteur plausible sur l'image."""
+        cfg = self.cfg
+        h_img, w_img = img.shape[:2]
+        c = self.c
+        S = cfg["taille_marqueur_mm"]
+        m = coins.mean(0)
+        ux = ((coins[1] - coins[0]) + (coins[2] - coins[3])) / (2 * S)
+        uy = ((coins[3] - coins[0]) + (coins[2] - coins[1])) / (2 * S)
+        px_mm = 0.5 * (np.linalg.norm(ux) + np.linalg.norm(uy))
+        ox, oy = cfg["offset_tige_mm"]
+        b = m + ox * ux + oy * uy
+        diag = {"pied": b}
+        if np.linalg.norm(b - c) < cfg["distance_radiale_min_px"]:
+            return None, "pied sous l'axe optique : decaler la camera lateralement", diag
+        rayon = (cfg["diametre_tige_max_mm"] / 2 + cfg["tolerance_pied_mm"]) * px_mm
+        cands = [d for d in self.yolo_dets
+                 if d.conf >= cfg["yolo_conf_min"] and np.linalg.norm(d.pied - b) <= rayon]
+        diag["yolo_tous"] = self.yolo_dets
+        if not cands:
+            proches = [d for d in self.yolo_dets if np.linalg.norm(d.pied - b) <= rayon]
+            if proches:
+                return None, f"YOLO : tige peu sure au pied prevu (conf {max(d.conf for d in proches):.2f})", diag
+            return None, "YOLO : aucune tige au pied prevu", diag
+        cands.sort(key=lambda d: -d.conf)
+        d = cands[0]
+        if len(cands) > 1 and np.linalg.norm(cands[1].pointe - d.pointe) > 10:
+            return None, "YOLO : plusieurs tiges candidates au meme pied", diag
+        diag["boite"] = d.boite
+        diag["yolo_conf"] = (d.conf, d.conf_pied, d.conf_pointe)
+        pied = d.pied
+        diag["pied_reel"] = pied
+        diag["q0"] = float(np.linalg.norm(pied - b) / px_mm)
+        if d.conf_pied < cfg["yolo_conf_point_min"]:
+            return None, f"YOLO : pied incertain ({d.conf_pied:.2f})", diag
+        pointe = d.pointe.copy()
+        diag["pointe"] = pointe
+        if d.conf_pointe < cfg["yolo_conf_point_min"]:
+            return None, f"YOLO : pointe non visible ({d.conf_pointe:.2f}) : decaler la camera ?", diag
+        rho_pied = float(np.linalg.norm(pied - c))
+        u = (pied - c) / rho_pied
+        if cfg["affiner_pointe_yolo"]:
+            pointe = self.affiner_pointe(img, pointe, u, masque_marqueurs)
+            diag["pointe"] = pointe
+        dp = pointe - c
+        rho_p = float(np.linalg.norm(dp))
+        ecart = abs(u[0] * dp[1] - u[1] * dp[0]) * (rho_pied / max(rho_p, 1e-6)) / px_mm
+        if ecart > cfg["alignement_max_mm"]:
+            return None, f"pointe pas alignee avec le pied ({ecart:.1f} mm) : tige penchee ou autre objet", diag
+        if rho_p <= rho_pied:
+            return None, "pointe plus pres du centre que le pied : incoherent", diag
+        mb = cfg["marge_bord_px"]
+        if not (mb <= pointe[0] <= w_img - 1 - mb and mb <= pointe[1] <= h_img - 1 - mb):
+            return None, "pointe au bord de l'image", diag
+        H = cfg["H_objectif_socle_mm"]
+        tol_h = cfg["tolerance_h_image_mm"]
+        h_im = H * (1.0 - rho_pied / rho_p)
+        diag["h_image"] = h_im
+        if h_im < cfg["hauteur_min_mm"] - tol_h:
+            return None, f"point suivi trop bas (h~{h_im:.0f} mm) : ce n'est pas la pointe", diag
+        if h_im > cfg["hauteur_max_mm"] + tol_h:
+            return None, f"point suivi trop haut (h~{h_im:.0f} mm) : objet parasite ?", diag
+        return pointe, "", diag
+
+    def affiner_pointe(self, img, pointe, u, masque_marqueurs, R=10):
+        """Recale la pointe YOLO sur l'extrémité de la silhouette dans un petit disque.
+        Si la silhouette locale n'est pas nette, on garde la pointe YOLO."""
+        h_img, w_img = img.shape[:2]
+        zone = np.zeros((h_img, w_img), np.uint8)
+        cv2.circle(zone, tuple(np.int32(np.round(pointe))), 2 * R, 255, -1)
+        zone[masque_marqueurs > 0] = 0
+        if zone.sum() == 0:
+            return pointe
+        fg = self.premier_plan(img, zone)
+        n, lab = cv2.connectedComponents(fg, connectivity=8)
+        if n <= 1:
+            return pointe
+        ys, xs = np.nonzero(fg)
+        dist = np.hypot(xs - pointe[0], ys - pointe[1])
+        if dist.min() > 4:
+            return pointe
+        cible = lab[ys[np.argmin(dist)], xs[np.argmin(dist)]]
+        sel = (lab[ys, xs] == cible) & (dist <= R)
+        if sel.sum() < 5:
+            return pointe
+        pts = np.stack([xs[sel], ys[sel]], 1).astype(float)
+        proj = (pts - self.c) @ u
+        nouvelle = pts[proj >= proj.max() - 1.5].mean(0)
+        return nouvelle if np.linalg.norm(nouvelle - pointe) <= R else pointe
+
     # -- traitement d'une image ----------------------------------------------
     def traiter(self, img, t):
         cfg = self.cfg
@@ -613,6 +723,8 @@ class Mesureur:
             self.c = (np.array([self.K[0, 2], self.K[1, 2]]) if self.K is not None
                       else np.array([w_img / 2.0, h_img / 2.0]))
         gris = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        if self.yolo is not None:
+            self.yolo_dets = self.yolo.predire(img)
         coins_l, ids = self.detect(gris)
         vus = {}
         masque_marqueurs = np.zeros((h_img, w_img), np.uint8)
@@ -687,6 +799,8 @@ class Mesureur:
         acc = {}
         for img in images:
             gris = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            if self.yolo is not None:
+                self.yolo_dets = self.yolo.predire(img)
             coins_l, ids = self.detect(gris)
             if ids is None:
                 continue
@@ -861,6 +975,12 @@ def dessiner(img, mes, actif, infos, debug=False):
             if abs(dg.get("q0", 0)) > 2:
                 cv2.putText(img, f"pied decale {dg['q0']:+.0f} mm", tuple(np.int32(dg["pied_reel"] + [10, 20])),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 0), 2)
+        if "boite" in dg:
+            x0, y0, x1, y1 = map(int, dg["boite"])
+            cv2.rectangle(img, (x0, y0), (x1, y1), (220, 220, 220), 1)
+            cg, cp, ct = dg["yolo_conf"]
+            cv2.putText(img, f"YOLO {cg:.2f} pied {cp:.2f} pointe {ct:.2f}", (x0, max(15, y0 - 6)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (220, 220, 220), 1)
         if "masque_tige" in dg:
             cnts, _ = cv2.findContours(dg["masque_tige"], cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             cv2.drawContours(img, cnts, -1, (0, 255, 255), 2)
@@ -936,7 +1056,7 @@ def boucle(cfg, args):
 
         # ---- panneau d'information ----------------------------------------
         y = 30
-        texte(aff, f"Camera {cfg['camera_index']}  socle {cfg['couleur_socle']}  H = {cfg['H_objectif_socle_mm']:.1f} mm"
+        texte(aff, f"Camera {cfg['camera_index']}  {cfg['detecteur']}  socle {cfg['couleur_socle']}  H = {cfg['H_objectif_socle_mm']:.1f} mm"
                    f"  {'[TEST sans Arduino]' if ard is None else '[Arduino ' + ard.port + ']'}"
                    f"  {'[MODE 2 VUES]' if mode_2vues else '[AUTO]'}", y)
         y += 30
@@ -1061,6 +1181,9 @@ def main():
     ap.add_argument("--generer-impressions", action="store_true", help="créer les PNG des marqueurs et du damier")
     ap.add_argument("--calibrer-camera", action="store_true", help="calibration focale/distorsion avec le damier")
     ap.add_argument("--H", type=float, help="hauteur objectif -> dessus du socle en mm (enregistrée)")
+    ap.add_argument("--detecteur", choices=["classique", "yolo"],
+                    help="trouver pied/pointe par seuillage (classique) ou YOLO-pose (enregistré)")
+    ap.add_argument("--modele-yolo", help="chemin du modèle YOLO-pose .pt (enregistré)")
     ap.add_argument("--socle", choices=["noir", "blanc"],
                     help="couleur du dessus du socle : noir (ou gris foncé) / blanc (ou clair) (enregistrée)")
     ap.add_argument("--marqueur-mm", type=float, help="côté mesuré du carré noir du marqueur (enregistré)")
@@ -1080,6 +1203,12 @@ def main():
         modifie = True
     if args.H is not None:
         cfg["H_objectif_socle_mm"] = args.H
+        modifie = True
+    if args.detecteur is not None:
+        cfg["detecteur"] = args.detecteur
+        modifie = True
+    if args.modele_yolo is not None:
+        cfg["modele_yolo"] = args.modele_yolo
         modifie = True
     if args.socle is not None:
         cfg["couleur_socle"] = args.socle

@@ -316,3 +316,77 @@ cd ~/webcam-test/asperge
 ~/webcam-test/bin/python asperge_hauteur.py --port auto
 ```
 Si plusieurs ports existent : `ls /dev/cu.usbmodem*`, puis `--port /dev/cu.usbmodemXXXX`.
+
+## 9. Variante YOLO-pose (détection du pied et de la pointe par IA)
+
+Un petit modèle **YOLO11n-pose**, entraîné sur **tes** photos, trouve le **pied** et la
+**pointe** de chaque asperge. Il remplace le seuillage tige / fond, sensible à l'éclairage
+et aux couleurs. La **hauteur reste calculée par parallaxe** avec le marqueur, et les
+contrôles restent actifs : pied près du pied prévu, une seule tige candidate, pied et pointe
+sûrs, pointe **alignée** sur la droite centre → pied, hauteur plausible sur chaque image,
+cohérence sur le passage. Une pointe que le modèle juge invisible donne un rejet explicite.
+
+### 9.1 Collecter (sur le Mac)
+```bash
+cd ~/webcam-test/asperge && git pull
+~/webcam-test/bin/python -m pip install ultralytics
+~/webcam-test/bin/python yolo_asperge.py collecter
+```
+**a** lance une photo automatique toutes les 0,4 s pendant que tu pousses le chariot ;
+**ESPACE** prend une seule photo. Vise **300 à 500 photos** :
+* toutes les hauteurs (60 à 100 mm) et toutes les couleurs de tige ;
+* aller **et** retour, chariot à différentes positions ;
+* éclairages variés : lampe, fenêtre, pénombre, éclairage du SPOT si possible ;
+* environ 10 % avec une main, une règle ou un stylo dans le champ, et environ 10 % sans
+  aucune asperge (marqueur seul).
+
+### 9.2 Annoter (sur le Mac)
+```bash
+~/webcam-test/bin/python yolo_asperge.py annoter
+```
+Pour chaque asperge : **clic sur le PIED** (centre de la tige au ras du dessus du socle),
+puis **clic sur la POINTE**. **i** marque la pointe comme cachée (bout arrondi visible,
+pointe invisible). **u** annule, **n** ou **ESPACE** enregistre et passe à l'image suivante,
+**p** revient en arrière. Une image sans asperge : appuie juste sur **n**. N'annote que les
+asperges, jamais les mains ni les règles. Compte environ 5 s par image.
+
+### 9.3 Entraîner sur SCITAS (cluster Kuma, GPU)
+Une fois depuis le Mac, envoie le projet avec tes photos (remplace `GASPAR` par ton nom
+d'utilisateur EPFL) :
+```bash
+rsync -av --exclude '.venv-ia' --exclude 'dataset/yolo' ~/webcam-test/asperge/ GASPAR@kuma.hpc.epfl.ch:/scratch/GASPAR/asperge/
+ssh GASPAR@kuma.hpc.epfl.ch
+```
+Puis, sur Kuma :
+```bash
+cd /scratch/GASPAR/asperge
+bash scitas/installer.sh                                   # une seule fois
+sacctmgr show assoc user=$USER format=account%30           # ton compte Slurm
+nano scitas/entrainer_yolo.sbatch                          # remplace CHANGER_MOI par ce compte
+sbatch scitas/entrainer_yolo.sbatch
+squeue -u $USER                                            # état du calcul
+tail -f scitas/yolo_*.out                                  # suivi (Ctrl-C pour sortir)
+```
+Le calcul prend de 10 à 30 minutes sur un GPU L40S. La fin du fichier `.out` affiche
+`Validation : erreur pied … pointe … px`. **Une erreur médiane de pointe inférieure à 3 px
+est bonne.** Récupère ensuite le modèle sur le Mac :
+```bash
+mkdir -p ~/webcam-test/asperge/modeles
+scp GASPAR@kuma.hpc.epfl.ch:/scratch/GASPAR/asperge/modeles/asperge_pose.pt ~/webcam-test/asperge/modeles/
+```
+Si tu n'as pas accès à SCITAS, l'entraînement marche aussi sur le Mac, en 1 à 2 h :
+`~/webcam-test/bin/python yolo_asperge.py entrainer`.
+
+### 9.4 Utiliser le modèle
+```bash
+~/webcam-test/bin/python yolo_asperge.py tester                       # détections brutes
+~/webcam-test/bin/python asperge_hauteur.py --test --detecteur yolo   # mesure complète
+```
+En haut de l'écran s'affiche `yolo`. Autour de la tige apparaît un cadre gris avec
+`YOLO 0.93 pied 0.97 pointe 0.95` (confiances). Le **rond rouge** doit rester sur la pointe
+pendant tout le déplacement. Pour revenir à l'ancienne méthode : `--detecteur classique`.
+**Refais le protocole du §6 avec YOLO** avant d'activer la pince.
+
+Messages propres à YOLO : `aucune tige au pied prevu`, `tige peu sure`, `plusieurs tiges
+candidates`, `pointe non visible` (décaler la caméra), `pointe pas alignee avec le pied`
+(tige penchée ou autre objet).
