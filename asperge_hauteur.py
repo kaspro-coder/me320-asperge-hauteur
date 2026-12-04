@@ -143,10 +143,14 @@ def sauver_config(cfg):
 def ouvrir_camera(index, largeur, hauteur):
     if sys.platform == "darwin":
         cap = cv2.VideoCapture(index, cv2.CAP_AVFOUNDATION)
+    elif sys.platform.startswith("linux"):
+        cap = cv2.VideoCapture(index, cv2.CAP_V4L2)
     else:
         cap = cv2.VideoCapture(index)
     if not cap.isOpened():
         return None
+    # MJPG : 30 images/s en 1280x720 au lieu de 10 (format brut YUYV limité par l'USB)
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, largeur)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, hauteur)
     # Laisser l'exposition automatique se stabiliser

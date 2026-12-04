@@ -123,6 +123,26 @@ s'affiche et l'Arduino répond, mais il ne récolte pas.
 
 ---
 
+## 2 bis. Sur Linux (au lieu du Mac)
+
+Tout fonctionne aussi sur Linux. La PC-LM1E y est **`/dev/video2`**, soit **l'index 2**,
+déjà enregistré dans `config_asperge.json`. L'environnement Python se trouve dans
+`.venv-ia` (OpenCV, torch, ultralytics). Dans **toutes** les commandes de ce README, remplace
+`~/webcam-test/bin/python` par `./.venv-ia/bin/python` et lance-les depuis le dossier du
+projet :
+```bash
+cd ~/Documents/apserge
+./.venv-ia/bin/python asperge_hauteur.py --test             # mesure, sans Arduino
+./.venv-ia/bin/python yolo_asperge.py collecter             # photos pour YOLO
+./.venv-ia/bin/python yolo_asperge.py annoter
+```
+* La caméra passe automatiquement en MJPG : 30 images/s en 1280×720 au lieu de 10.
+* **Arduino** : sous Linux, le port est `/dev/ttyACM0`, détecté par `--port auto`. Il faut
+  appartenir au groupe `dialout`, une seule fois :
+  `sudo usermod -aG dialout $USER`, puis ferme ta session et reconnecte-toi.
+* SCITAS : depuis ce Linux, avec le VPN EPFL, l'envoi vers Kuma se fait avec la commande
+  `rsync` du §9.3, en remplaçant `~/webcam-test/asperge/` par `~/Documents/apserge/`.
+
 ## 3. Installation (Terminal du Mac)
 
 Copie le dossier du projet dans `~/webcam-test/asperge` (clé USB, AirDrop…), puis :
