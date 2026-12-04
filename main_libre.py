@@ -295,8 +295,10 @@ def calibrer(cfg, echelle):
         sys.exit("Caméra introuvable")
     pl = Planche(cfg, np.eye(3), np.zeros(5), echelle)
     O_l, I_l, taille = [], [], None
-    print("Montre la planche sous 15 angles différents (penchée, dans les coins de l'image, de près, de loin).")
-    print("ESPACE = capturer (au moins 6 marqueurs vus), c = calculer, q = quitter")
+    print("Montre la planche sous 20 angles différents (penchée, dans les coins de l'image, de près, de loin).")
+    print("Le mieux : 4 marqueurs ou plus par vue (toute la planche visible).")
+    print("ESPACE = capturer (au moins 1 marqueur vu), c = calculer, s = photo, q = quitter")
+    msg, t_msg = "", 0.0
     while True:
         ok, img = cap.read()
         if not ok:
@@ -307,25 +309,63 @@ def calibrer(cfg, echelle):
         aff = img.copy()
         for i, c in vus:
             cv2.polylines(aff, [np.int32(c)], True, (255, 0, 255), 2)
-        ah.texte(aff, f"vues : {len(O_l)}/15   marqueurs : {len(O)}   ESPACE capturer  c calculer  q quitter", 30)
+        ah.texte(aff, f"vues : {len(O_l)}/20   marqueurs vus : {len(O)}/8   ESPACE capturer  c calculer  q quitter",
+                 30, (0, 220, 0) if len(O) >= 1 else (0, 165, 255))
+        if time.time() - t_msg < 2.0:
+            ah.texte(aff, msg, 70, (0, 255, 255), 0.9)
         cv2.imshow("Calibration (planche)", aff)
         k = cv2.waitKey(1) & 0xFF
-        if k == ord(" ") and len(O) >= 6:
-            O_l.append(np.concatenate(O).astype(np.float32))
-            I_l.append(np.concatenate(I).astype(np.float32))
-            print(f"  vue {len(O_l)} ({len(O)} marqueurs)")
-        elif k == ord("c") and len(O_l) >= 8:
-            break
+        if k == ord(" "):
+            if len(O) >= 1:
+                O_l.append(np.concatenate(O).astype(np.float32))
+                I_l.append(np.concatenate(I).astype(np.float32))
+                msg = f"VUE {len(O_l)} ENREGISTREE ({len(O)} marqueur(s))"
+            else:
+                msg = "REFUSEE : aucun marqueur de la planche vu"
+            t_msg = time.time()
+            print("  " + msg)
+        elif k == ord("s"):
+            nom = os.path.join(DOSSIER, f"photo_{time.strftime('%H%M%S')}.png")
+            cv2.imwrite(nom, aff)
+            print(f"  photo : {nom}")
+        elif k == ord("c"):
+            if len(O_l) >= 8:
+                break
+            msg, t_msg = f"il faut au moins 8 vues (actuellement {len(O_l)})", time.time()
+            print("  " + msg)
         elif k == ord("q"):
             cap.release()
             cv2.destroyAllWindows()
             return
     cap.release()
     cv2.destroyAllWindows()
-    rms, K, D, _, _ = cv2.calibrateCamera(O_l, I_l, taille, None, None, flags=cv2.CALIB_FIX_K3)
+    np.savez(os.path.join(DOSSIER, "calibration_vues.npz"), taille=np.array(taille),
+             **{f"O{i}": o for i, o in enumerate(O_l)}, **{f"I{i}": im for i, im in enumerate(I_l)})
+    calculer_calibration(O_l, I_l, taille)
+
+
+def calculer_calibration(O_l, I_l, taille):
+    """Calibration robuste : sans distorsion tangentielle, en retirant les vues aberrantes."""
+    flags = cv2.CALIB_FIX_K3 | cv2.CALIB_ZERO_TANGENT_DIST
+    garde = list(range(len(O_l)))
+    for _ in range(3):
+        rms, K, D, rv, tv = cv2.calibrateCamera([O_l[i] for i in garde], [I_l[i] for i in garde],
+                                                taille, None, None, flags=flags)
+        err = []
+        for j, i in enumerate(garde):
+            p, _ = cv2.projectPoints(O_l[i], rv[j], tv[j], K, D)
+            err.append(float(np.sqrt(np.mean(np.sum((p.reshape(-1, 2) - I_l[i]) ** 2, 1)))))
+        err = np.array(err)
+        mauvais = [garde[j] for j in np.nonzero(err > max(2.5 * np.median(err), 1.0))[0]]
+        if not mauvais or len(garde) - len(mauvais) < 8:
+            break
+        print(f"  vues retirées (aberrantes) : {[m + 1 for m in mauvais]}")
+        garde = [i for i in garde if i not in mauvais]
     np.savez(ah.FICHIER_CALIB, K=K, D=D, taille=np.array(taille))
-    print(f"Calibration enregistrée ({ah.FICHIER_CALIB}) : erreur {rms:.2f} px (bon si < 1), "
-          f"focale {K[0, 0]:.0f} px")
+    champ = math.degrees(2 * math.atan(taille[0] / 2 / K[0, 0]))
+    print(f"Calibration enregistrée ({ah.FICHIER_CALIB}) : {len(garde)} vues, erreur {rms:.2f} px "
+          f"({'BONNE' if rms < 1 else 'A REFAIRE : plus de marqueurs par vue'}), "
+          f"focale {K[0, 0]:.0f}/{K[1, 1]:.0f} px, champ {champ:.0f} deg")
 
 
 def dessiner(aff, diag, vus, raison):
