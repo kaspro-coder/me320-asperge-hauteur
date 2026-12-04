@@ -6,3 +6,4 @@ calibration_camera.npz
 mesures.csv
 photo_*.png
 .DS_Store
+.venv-ia/
