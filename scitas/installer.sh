@@ -9,6 +9,9 @@ python -m venv ~/venvs/yolo-asperge
 source ~/venvs/yolo-asperge/bin/activate
 pip install --upgrade pip
 pip install ultralytics opencv-python-headless
+# Le pilote NVIDIA de Kuma est en CUDA 12.6 : torch doit être compilé pour CUDA 12.6
+pip install --force-reinstall --no-deps --index-url https://download.pytorch.org/whl/cu126 torch torchvision
+pip install --index-url https://download.pytorch.org/whl/cu126 torch torchvision
 cd "$(dirname "$0")/.."
 python - <<'PY'
 from ultralytics import YOLO

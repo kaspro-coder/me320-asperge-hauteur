@@ -361,13 +361,13 @@ Puis, sur Kuma :
 ```bash
 cd /scratch/kasbane/asperge
 bash scitas/installer.sh                                   # une seule fois
-sacctmgr show assoc user=$USER format=account%30           # ton compte Slurm
-nano scitas/entrainer_yolo.sbatch                          # remplace CHANGER_MOI par ce compte
-sbatch scitas/entrainer_yolo.sbatch
+sbatch --account=cs-433 scitas/entrainer_yolo.sbatch        # 1 GPU L40S (attente possible)
+# démarrage plus rapide (tranche d'H100, max 5 cœurs) :
+# sbatch --account=cs-433 --partition=mig24gb --cpus-per-task=5 --mem=24G --export=ALL,WORKERS=4 scitas/entrainer_yolo.sbatch
 squeue -u $USER                                            # état du calcul
 tail -f scitas/yolo_*.out                                  # suivi (Ctrl-C pour sortir)
 ```
-Le calcul prend de 10 à 30 minutes sur un GPU L40S. La fin du fichier `.out` affiche
+Le calcul prend de 10 à 30 minutes une fois démarré. La fin du fichier `.out` affiche
 `Validation : erreur pied … pointe … px`. **Une erreur médiane de pointe inférieure à 3 px
 est bonne.** Récupère ensuite le modèle sur le Mac :
 ```bash
