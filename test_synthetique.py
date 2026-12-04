@@ -18,14 +18,15 @@ C = np.array([W / 2, Hh / 2])
 def rendre(cfg, h_tige, Tx, Ty, rng, ident=3):
     H = cfg["H_objectif_socle_mm"]
     s = cfg["taille_marqueur_mm"]
-    img = np.full((Hh, W, 3), 14, np.uint8)                 # fond noir mat (feutrine)
+    blanc = cfg["couleur_socle"] == "blanc"
+    img = np.full((Hh, W, 3), 225 if blanc else 14, np.uint8)  # fond (feutrine noire / carton blanc)
     proj = lambda X, Y, Z: C + F * np.array([X - Tx, Y - Ty]) / Z
     # stem axis at (0,0) ; marker centre at -offset (marker not rotated)
     ox, oy = cfg["offset_tige_mm"]
     Xm, Ym = -ox, -oy
     # socle (dessus noir) 40 x 50 mm
     a = proj(min(Xm, 0) - 15, -18, H); b = proj(max(Xm, 0) + 15, 18, H)
-    cv2.rectangle(img, tuple(np.int32(a)), tuple(np.int32(b)), (28, 28, 28), -1)
+    cv2.rectangle(img, tuple(np.int32(a)), tuple(np.int32(b)), (240, 240, 240) if blanc else (28, 28, 28), -1)
     # marqueur avec bord blanc
     n = 600
     dico = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
@@ -78,6 +79,8 @@ if __name__ == "__main__":
     cfg = dict(ah.CONFIG_DEFAUT)
     cfg["offset_tige_mm"] = [-22.0, 0.0]      # tige à 22 mm à gauche du marqueur
     dec = float(sys.argv[1]) if len(sys.argv) > 1 else 45.0
+    cfg["couleur_socle"] = sys.argv[2] if len(sys.argv) > 2 else "noir"
+    print(f"socle {cfg['couleur_socle']}")
     rng = np.random.default_rng(1)
     print(f"H = {cfg['H_objectif_socle_mm']} mm, f = {F} px, decalage camera/tige = {dec} mm")
     for h in [60.0, 77.5, 80.0, 82.5, 100.0]:

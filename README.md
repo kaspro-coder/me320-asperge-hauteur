@@ -129,6 +129,27 @@ Calibration de distorsion (optionnelle mais conseillée) : imprime
 caméra dans **15 positions différentes** (coins de l'image, damier incliné) en appuyant sur
 **ESPACE** à chaque position, puis sur **c**.
 
+## 4 bis. Couleur du socle : noir/gris ou blanc
+
+Indique la couleur du **dessus du socle** et du fond autour. Le choix est enregistré, tu ne le
+fais qu'une fois :
+
+```bash
+~/webcam-test/bin/python asperge_hauteur.py --test --socle noir    # socle noir ou gris foncé (défaut)
+~/webcam-test/bin/python asperge_hauteur.py --test --socle blanc   # socle blanc ou clair
+```
+
+| socle | comment la tige est trouvée | condition |
+|---|---|---|
+| `noir` (ou gris foncé) | pixels **plus clairs** que le fond | la tige n'est pas noire |
+| `blanc` (ou clair) | pixels de **couleur différente** du fond | la tige a une couleur nette (vert, violet…). **Une tige blanche ou beige sur socle blanc ne peut pas être mesurée.** |
+
+Avec le mode `blanc`, **les ombres** de la tige sur le socle peuvent être prises pour la tige.
+Utilise un éclairage diffus (LED derrière du papier calque), pas une lampe ponctuelle. Vérifie
+avec la touche **d** : seule la tige doit être blanche dans le masque. Le choix actuel
+s'affiche en haut de la fenêtre (`socle noir` / `socle blanc`).
+Si tu peux coller un rond noir mat sur un socle blanc, c'est toujours le plus fiable (mode `noir`).
+
 ## 5. Les distances à mesurer et où les saisir
 
 | Quoi | Entre quels points | Où la saisir |

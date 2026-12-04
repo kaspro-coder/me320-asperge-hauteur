@@ -75,7 +75,14 @@ CONFIG_DEFAUT = {
     "hauteur_min_mm": 55.0,
     "hauteur_max_mm": 110.0,
     "rayon_roi_mm": 12.0,          # demi-largeur de la zone de recherche (au niveau du socle)
-    "seuil_v_min": 70,             # luminosité minimale d'un pixel "tige" (0-255)
+    # couleur du DESSUS du socle (et du fond autour) :
+    #   "noir"  : socle noir ou gris foncé -> la tige = pixels plus clairs que le fond
+    #   "blanc" : socle blanc ou clair     -> la tige = pixels de couleur différente du fond
+    #             (la tige doit avoir une couleur nette : vert, violet... pas blanc/beige)
+    "couleur_socle": "noir",
+    "seuil_v_min": 70,             # (noir) luminosité minimale d'un pixel "tige" (0-255)
+    "seuil_ecart_couleur": 25,     # (blanc) écart de couleur minimal avec le fond (Lab)
+    "poids_luminosite": 0.4,       # (blanc) <1 : les ombres grises comptent moins que la couleur
     "aire_min_px": 40,
     "distance_radiale_min_px": 25, # la tige doit être un peu décalée de l'axe optique
     "controle_pointe_px": 6,       # contrôle de finesse de la pointe sur 6 px...
@@ -404,9 +411,32 @@ class Mesureur:
         return cv2.undistortPoints(pts, self.K, self.D, P=self.K).reshape(-1, 2)
 
     # -- détection de la pointe autour d'un marqueur ------------------------
-    def detecter_pointe(self, V, coins, masque_marqueurs):
+    def premier_plan(self, img, roi):
+        """Masque des pixels 'tige' dans la zone roi, selon la couleur du socle."""
         cfg = self.cfg
-        h_img, w_img = V.shape
+        x, y, w, h = cv2.boundingRect(roi)
+        sous = img[y:y + h, x:x + w]
+        zone = roi[y:y + h, x:x + w] > 0
+        if cfg["couleur_socle"] == "blanc":
+            lab = cv2.cvtColor(sous, cv2.COLOR_BGR2LAB).astype(np.float32)
+            fond = np.median(lab[zone], axis=0)      # le fond occupe l'essentiel de la zone
+            d = lab - fond
+            d[..., 0] *= cfg["poids_luminosite"]
+            score = np.clip(np.sqrt((d ** 2).sum(axis=2)) * 2, 0, 255).astype(np.uint8)
+            seuil_min = 2 * cfg["seuil_ecart_couleur"]
+        else:
+            score = sous.max(axis=2)
+            seuil_min = cfg["seuil_v_min"]
+        vals = score[zone]
+        otsu, _ = cv2.threshold(vals.reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        seuil = max(seuil_min, otsu)
+        fg = np.zeros(roi.shape, np.uint8)
+        fg[y:y + h, x:x + w] = ((score > seuil) & zone).astype(np.uint8) * 255
+        return fg
+
+    def detecter_pointe(self, img, coins, masque_marqueurs):
+        cfg = self.cfg
+        h_img, w_img = img.shape[:2]
         c = self.c
         m = coins.mean(0)
         ux = ((coins[1] - coins[0]) + (coins[2] - coins[3])) / (2 * cfg["taille_marqueur_mm"])
@@ -425,10 +455,7 @@ class Mesureur:
         self.dessin.append(("pied", b))
         if roi.sum() == 0:
             return None, "zone hors image"
-        vals = V[roi > 0]
-        otsu, _ = cv2.threshold(vals.reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-        seuil = max(cfg["seuil_v_min"], otsu)
-        fg = ((V > seuil) & (roi > 0)).astype(np.uint8) * 255
+        fg = self.premier_plan(img, roi)
         fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
         self.masque_debug = fg if self.masque_debug is None else cv2.bitwise_or(self.masque_debug, fg)
         n, lab, stats, _ = cv2.connectedComponentsWithStats(fg, 8)
@@ -483,7 +510,6 @@ class Mesureur:
             self.c = (np.array([self.K[0, 2], self.K[1, 2]]) if self.K is not None
                       else np.array([w_img / 2.0, h_img / 2.0]))
         gris = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        V = img.max(axis=2)
         coins_l, ids = self.detect(gris)
         vus = {}
         masque_marqueurs = np.zeros((h_img, w_img), np.uint8)
@@ -497,7 +523,7 @@ class Mesureur:
         infos = {}
         for i, coins in vus.items():
             self.dessin.append(("marqueur", (i, coins)))
-            pointe, raison = self.detecter_pointe(V, coins, masque_marqueurs)
+            pointe, raison = self.detecter_pointe(img, coins, masque_marqueurs)
             p = self.passages.get(i)
             if p is None:
                 p = self.passages[i] = Passage(i)
@@ -551,7 +577,6 @@ class Mesureur:
         acc = {}
         for img in images:
             gris = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-            V = img.max(axis=2)
             coins_l, ids = self.detect(gris)
             if ids is None:
                 continue
@@ -562,7 +587,7 @@ class Mesureur:
                 cv2.fillConvexPoly(mm, np.int32(ctr + 1.6 * (coins - ctr)), 255)
             for coins, i in zip(coins_l, ids.flatten()):
                 coins = coins.reshape(4, 2)
-                pointe, _ = self.detecter_pointe(V, coins, mm)
+                pointe, _ = self.detecter_pointe(img, coins, mm)
                 if pointe is None:
                     continue
                 acc.setdefault(int(i), []).append(
@@ -778,7 +803,7 @@ def boucle(cfg, args):
 
         # ---- panneau d'information ----------------------------------------
         y = 30
-        texte(aff, f"Camera {cfg['camera_index']}  H objectif-socle = {cfg['H_objectif_socle_mm']:.1f} mm"
+        texte(aff, f"Camera {cfg['camera_index']}  socle {cfg['couleur_socle']}  H = {cfg['H_objectif_socle_mm']:.1f} mm"
                    f"  {'[TEST sans Arduino]' if ard is None else '[Arduino ' + ard.port + ']'}"
                    f"  {'[MODE 2 VUES]' if mode_2vues else '[AUTO]'}", y)
         y += 30
@@ -887,6 +912,8 @@ def main():
     ap.add_argument("--generer-impressions", action="store_true", help="créer les PNG des marqueurs et du damier")
     ap.add_argument("--calibrer-camera", action="store_true", help="calibration focale/distorsion avec le damier")
     ap.add_argument("--H", type=float, help="hauteur objectif -> dessus du socle en mm (enregistrée)")
+    ap.add_argument("--socle", choices=["noir", "blanc"],
+                    help="couleur du dessus du socle : noir (ou gris foncé) / blanc (ou clair) (enregistrée)")
     ap.add_argument("--marqueur-mm", type=float, help="côté mesuré du carré noir du marqueur (enregistré)")
     ap.add_argument("--offset", type=float, nargs=2, metavar=("DX", "DY"),
                     help="position de l'axe de la tige / centre du marqueur, en mm (enregistrée)")
@@ -904,6 +931,9 @@ def main():
         modifie = True
     if args.H is not None:
         cfg["H_objectif_socle_mm"] = args.H
+        modifie = True
+    if args.socle is not None:
+        cfg["couleur_socle"] = args.socle
         modifie = True
     if args.marqueur_mm is not None:
         cfg["taille_marqueur_mm"] = args.marqueur_mm
