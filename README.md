@@ -40,7 +40,42 @@ décalage Y  >  rayon de la tige × profondeur de la pointe / longueur du cône 
 
 Avec une tige de Ø10 mm et une pointe conique de 15 mm de long, cela donne **Y ≈ 45 mm**.
 Le programme vérifie à chaque image que la pointe est bien fine. Sinon, il affiche
-`pointe cachee/arrondie : decaler la camera`.
+`bout large : pointe cachee (decaler la camera) ou objet contre la tige`.
+
+### Comment le programme s'assure qu'il suit LA pointe (et pas un parasite)
+
+Caméra verticale ⇒ une tige verticale se projette sur une **droite qui passe par le centre de
+l'image** (croix verte). Le pied et la pointe sont sur cette droite, et la pointe est plus loin
+du centre que le pied. Le rapport des deux distances donne déjà une hauteur approximative sur
+**une seule image**. Pour chaque image, le programme :
+
+1. cherche la tige **uniquement dans un secteur étroit** (contour cyan) qui part du centre de
+   l'image et passe par le pied prévu (croix cyan) ;
+2. vérifie que **le fond est uniforme** dans une zone plus large (contour gris) ;
+3. exige une **silhouette continue qui part du pied** (rond cyan = pied retrouvé ; s'il est
+   décalé de plus de 2 mm, l'écart s'affiche) ;
+4. rejette si un **morceau séparé** continue plus loin (corps invisible, objet), si la
+   silhouette est **trop large** (main) ou **collée à un objet qui sort du secteur** (doigt,
+   règle, ombre) ;
+5. exige un **bout fin** ;
+6. calcule la **hauteur sur cette image** (`pointe h~83`) et rejette l'image si elle est hors de
+   55-110 mm ± 15 mm. C'est ce contrôle qui aurait rejeté le point à 5,8 mm de ton essai.
+
+À la fin du passage, la hauteur précise (parallaxe) doit concorder à ±15 mm avec la médiane
+des hauteurs « image ». Sinon, le résultat est **INCERTAIN : incohérence**.
+
+Résultats sur **images de synthèse** (`test_synthetique.py`, 19 scénarios), **0 récolte à
+tort** :
+
+| scénario | résultat |
+|---|---|
+| 77,5 / 80 / 82,5, aller et retour, socle noir ou blanc | COURT / COURT ou INC / OK |
+| marqueur seul | INC (`rien au pied prevu`) |
+| règle posée contre le pied | INC (images rejetées) |
+| doigt tendu près de la tige | INC (`objet colle a la tige`) |
+| corps de tige invisible, pointe seule visible | INC (`rien au pied prevu`) |
+| pied décalé de 3 mm par rapport à `--offset` | OK, 82,88 mm |
+| socle noir sur fond blanc | INC (`fond non uniforme`) |
 
 **Orientation de la webcam** : tourne-la pour que le **grand côté de l'image soit
 perpendiculaire au rail**. Le décalage de 45 mm tombe alors dans la largeur de l'image.
@@ -102,9 +137,10 @@ cd ~/webcam-test/asperge
 * Si l'image reste noire : **Réglages Système → Confidentialité et sécurité → Caméra →
   autoriser Terminal**, puis relance le Terminal.
 
-Vérification sans caméra (environ 1 min ; doit afficher COURT / … / OK) :
+Vérification sans caméra (doit finir par `Récoltes à tort ... : 0`) :
 ```bash
-~/webcam-test/bin/python test_synthetique.py
+~/webcam-test/bin/python test_synthetique.py rapide   # 9 scénarios, ~1 min
+~/webcam-test/bin/python test_synthetique.py          # 19 scénarios avec pièges, ~4 min
 ```
 
 ## 4. Choisir la PC-LM1E et imprimer les repères
@@ -215,13 +251,41 @@ déplacement.
 | m | mesurer et envoyer maintenant |
 | x | remise à zéro (nouveau cycle) |
 | c / w | calibration de H avec `--ref` / enregistrer H |
-| d | afficher le masque de détection (blanc = tige) |
+| d | colorer en vert les pixels considérés comme « tige » |
 | s | photo de l'image brute |
 
-À l'écran : la **croix verte** marque le centre optique, le **cadre magenta** le marqueur,
-la **croix cyan** le pied prévu de la tige, les **points jaunes** la tige et le **cercle
-rouge** la pointe. Le texte affiche **Z** (profondeur de la pointe), **HAUTEUR ± σ** et l'état
-en couleur : vert = OK, rouge = TROP COURT, orange = INCERTAIN avec sa raison.
+### Ce qu'on voit à l'écran
+
+| dessin | signification |
+|---|---|
+| petite croix verte | centre de l'image (centre optique) |
+| cadre magenta + `id N` | marqueur détecté |
+| contour cyan (secteur) | là où la tige a le droit d'être |
+| contour gris | zone où le fond doit être uniforme |
+| croix cyan | pied **prévu** (marqueur + `--offset`) : s'affiche même sans tige |
+| rond cyan | pied **retrouvé** sur l'image (+ `pied decale X mm` si écart) |
+| contour jaune | silhouette retenue comme tige |
+| **rond rouge + `pointe h~83`** + trait vert depuis le centre | **pointe suivie, image acceptée** |
+| rond orange barré | extrémité trouvée mais **image rejetée** |
+
+Le texte en haut sépare trois niveaux :
+* **IMAGE ACTUELLE** : acceptée (vert, avec sa hauteur approximative) ou **REJETEE** avec la
+  raison (orange). Cela ne concerne que l'image affichée.
+* **PASSAGE EN COURS** : nombre d'images acceptées et rejetées depuis que le marqueur est
+  apparu, avec la raison de rejet la plus fréquente. « 45 acceptées » et « image actuelle
+  rejetée » peuvent donc s'afficher ensemble.
+* **DERNIER RESULTAT (il y a N s)** : la mesure calculée au dernier arrêt, avec Z, HAUTEUR ± σ
+  et l'état (vert OK, rouge TROP COURT, orange INCERTAIN + raison).
+
+| message de rejet | que faire |
+|---|---|
+| `rien au pied prevu` | pas de tige, ou `--offset` faux : la croix cyan doit être au pied |
+| `fond non uniforme` | fond d'une seule couleur, mat, sur ~5 cm au-delà de la tige |
+| `objet colle a la tige` | retirer main, règle ; éclairage diffus (ombres) |
+| `silhouette coupee` | tige trop proche de la couleur du fond, ou objet dans l'axe |
+| `bout large` | décaler la caméra de 5 mm de plus sur le côté ; ou objet contre la tige |
+| `point suivi trop bas/haut` | le point trouvé n'est pas la pointe : regarder le contour jaune |
+| `pied sous l'axe optique` | décaler la caméra latéralement |
 
 ## 8. Liaison série Python → Arduino
 

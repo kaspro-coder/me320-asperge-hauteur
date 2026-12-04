@@ -40,7 +40,7 @@ import math
 import os
 import sys
 import time
-from collections import deque
+from collections import Counter, deque
 
 import cv2
 import numpy as np
@@ -74,7 +74,16 @@ CONFIG_DEFAUT = {
     # --- détection de la tige ---
     "hauteur_min_mm": 55.0,
     "hauteur_max_mm": 110.0,
-    "rayon_roi_mm": 12.0,          # demi-largeur de la zone de recherche (au niveau du socle)
+    # La tige est cherchée dans un SECTEUR issu du centre de l'image et passant par le
+    # pied prévu (une verticale se projette sur cette droite).
+    "diametre_tige_max_mm": 14.0,  # diamètre max de la tige ; plus large = main / doigt -> rejet
+    "tolerance_pied_mm": 4.0,      # erreur tolérée sur la position du pied (offset mal mesuré)
+    "facteur_zone_large": 3.0,     # zone de contrôle autour du secteur (fond, objets collés)
+    "trou_max_mm": 1.5,            # interruption tolérée le long de la silhouette
+    "tolerance_h_image_mm": 15.0,  # hauteur estimée sur UNE image : doit être dans [min-15, max+15]
+    "fond_parasite_max": 0.25,     # fraction max de pixels "tige" hors du secteur (fond non uniforme)
+    "objet_colle_max": 0.25,       # pixels collés à la tige mais hors secteur / pixels de tige
+    "coherence_max_mm": 15.0,      # |h passage - h image médiane| max
     # couleur du DESSUS du socle (et du fond autour) :
     #   "noir"  : socle noir ou gris foncé -> la tige = pixels plus clairs que le fond
     #   "blanc" : socle blanc ou clair     -> la tige = pixels de couleur différente du fond
@@ -360,6 +369,20 @@ def estimer_hauteur(M, P, cfg):
     return r
 
 
+def verifier_coherence(r, h_images, cfg):
+    """La hauteur du passage (parallaxe) doit concorder avec la hauteur estimée image
+    par image depuis l'alignement pied-pointe : sinon le point suivi n'est pas la
+    pointe de la tige du marqueur."""
+    if not h_images:
+        return r
+    h_med = float(np.median(h_images))
+    r["h_image_mediane"] = h_med
+    if r["valide"] and abs(r["h"] - h_med) > cfg["coherence_max_mm"]:
+        r["valide"] = False
+        r["raison"] = f"incoherence : parallaxe {r['h']:.0f} mm / alignement {h_med:.0f} mm"
+    return r
+
+
 def decider(r, cfg):
     """Retourne ('OK' | 'COURT' | 'INC', texte)."""
     if not r["valide"]:
@@ -381,6 +404,9 @@ class Passage:
         self.id = ident
         self.M = []            # centre marqueur (non distordu)
         self.P = []            # pointe (non distordue)
+        self.Hi = []           # hauteur estimée image par image (contrôle de cohérence)
+        self.n_rejets = 0
+        self.rejets = Counter()
         self.histo = deque()   # (t, centre marqueur) pour détecter l'arrêt
         self.vu = 0.0
         self.envoye = False    # mesure valide déjà transmise pour ce passage
@@ -398,8 +424,7 @@ class Mesureur:
         self.passages = {}
         self.vues_manuelles = {}   # id -> liste de (M, P) moyennés
         self.c = None
-        self.dessin = []           # éléments à dessiner sur l'aperçu
-        self.masque_debug = None
+        self.diags = {}            # id -> diagnostic de l'image actuelle (affichage)
         H = cfg["H_objectif_socle_mm"]
         if H <= cfg["hauteur_max_mm"] + 20:
             raise ValueError(f"H = {H} mm est trop petit : il faut H > {cfg['hauteur_max_mm'] + 20} mm")
@@ -435,76 +460,154 @@ class Mesureur:
         return fg
 
     def detecter_pointe(self, img, coins, masque_marqueurs):
+        """Trouve la pointe de la tige associée à un marqueur.
+
+        Contrainte physique utilisée : caméra verticale => une tige verticale se
+        projette sur une droite passant par le centre optique c ; son pied (au niveau
+        du socle) est à la distance rho_pied de c, sa pointe plus loin, à rho_pointe,
+        avec rho_pointe / rho_pied = H / Z. On n'accepte la pointe que si :
+          1. le fond autour est uniforme (sinon le seuil n'a pas de sens) ;
+          2. une silhouette CONTINUE part du pied prévu, dans un secteur étroit ;
+          3. rien de séparé ne continue plus loin dans le secteur (corps invisible, objet) ;
+          4. la silhouette a la largeur d'une tige (pas une main) et n'est pas collée
+             à un objet qui sort du secteur (doigt, règle, ombre) ;
+          5. l'extrémité est fine (sinon la pointe est cachée) ;
+          6. la hauteur estimée sur cette seule image est plausible (55-110 mm ± 15).
+        Retourne (pointe ou None, raison du rejet, diag pour l'affichage)."""
         cfg = self.cfg
         h_img, w_img = img.shape[:2]
         c = self.c
         m = coins.mean(0)
-        ux = ((coins[1] - coins[0]) + (coins[2] - coins[3])) / (2 * cfg["taille_marqueur_mm"])
-        uy = ((coins[3] - coins[0]) + (coins[2] - coins[1])) / (2 * cfg["taille_marqueur_mm"])
-        px_mm = 0.5 * (np.linalg.norm(ux) + np.linalg.norm(uy))
+        S = cfg["taille_marqueur_mm"]
+        ux = ((coins[1] - coins[0]) + (coins[2] - coins[3])) / (2 * S)
+        uy = ((coins[3] - coins[0]) + (coins[2] - coins[1])) / (2 * S)
+        px_mm = 0.5 * (np.linalg.norm(ux) + np.linalg.norm(uy))   # px/mm au niveau du socle
         ox, oy = cfg["offset_tige_mm"]
-        b = m + ox * ux + oy * uy                     # pied de la tige (au niveau du socle)
+        b = m + ox * ux + oy * uy
+        diag = {"pied": b}
+        rho_b = float(np.linalg.norm(b - c))
+        if rho_b < cfg["distance_radiale_min_px"]:
+            return None, "pied sous l'axe optique : decaler la camera lateralement", diag
+        u = (b - c) / rho_b
+        v = np.array([-u[1], u[0]])
         H = cfg["H_objectif_socle_mm"]
-        k_max = H / (H - cfg["hauteur_max_mm"])
-        fin = c + (b - c) * k_max                     # position extrême possible de la pointe
-        rad = int(cfg["rayon_roi_mm"] * px_mm * min(k_max, 2.0))
-        roi = np.zeros((h_img, w_img), np.uint8)
-        cv2.line(roi, tuple(np.int32(b)), tuple(np.int32(fin)), 255, max(2 * rad, 1))
-        cv2.circle(roi, tuple(np.int32(b)), rad, 255, -1)
-        roi[masque_marqueurs > 0] = 0
-        self.dessin.append(("pied", b))
-        if roi.sum() == 0:
-            return None, "zone hors image"
-        fg = self.premier_plan(img, roi)
+        tol_h = cfg["tolerance_h_image_mm"]
+        k_max = H / max(H - cfg["hauteur_max_mm"] - tol_h, 10.0)
+        r_t = cfg["diametre_tige_max_mm"] / 2.0
+        demi = r_t + cfg["tolerance_pied_mm"]           # demi-largeur du secteur (mm, socle)
+        rho0 = rho_b - (r_t + 3.0) * px_mm
+        rho1 = rho_b * k_max + 5.0 * px_mm
+
+        def secteur(dmm):
+            a = dmm * px_mm / rho_b
+            return np.array([c + r_ * (u * math.cos(s_ * a) + v * math.sin(s_ * a))
+                             for r_, s_ in ((rho0, -1), (rho1, -1), (rho1, 1), (rho0, 1))])
+        diag["secteur"] = secteur(demi)
+        diag["zone"] = secteur(demi * cfg["facteur_zone_large"])
+        zone = np.zeros((h_img, w_img), np.uint8)
+        cv2.fillConvexPoly(zone, np.int32(np.round(diag["zone"])), 255)
+        zone[masque_marqueurs > 0] = 0
+        if zone.sum() == 0:
+            return None, "zone de recherche hors image", diag
+        fg = self.premier_plan(img, zone)
         fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-        self.masque_debug = fg if self.masque_debug is None else cv2.bitwise_or(self.masque_debug, fg)
-        n, lab, stats, _ = cv2.connectedComponentsWithStats(fg, 8)
-        meilleur, dmin = None, 1e9
-        for i in range(1, n):
-            if stats[i, cv2.CC_STAT_AREA] < cfg["aire_min_px"]:
-                continue
-            ys, xs = np.nonzero(lab == i)
-            d = np.min(np.hypot(xs - b[0], ys - b[1]))
-            if d < dmin:
-                dmin, meilleur = d, (xs, ys)
-        if meilleur is None or dmin > rad:
-            return None, "tige non trouvee"
-        xs, ys = meilleur
-        pts = np.stack([xs, ys], 1).astype(float)
-        # la tige ne doit pas toucher le bord de la zone (sinon fusion avec le fond)
-        roi_int = cv2.erode(roi, np.ones((5, 5), np.uint8))
-        if (roi_int[ys, xs] == 0).mean() > 0.02:
-            return None, "tige touche le bord (fond trop clair ?)"
-        g = pts.mean(0)
-        if np.linalg.norm(g - c) < cfg["distance_radiale_min_px"]:
-            return None, "tige sous l'axe optique"
-        # Une verticale se projette sur une droite passant par le centre optique ;
-        # plus un point est haut (proche de l'objectif), plus il est loin du centre.
-        u = (g - c) / np.linalg.norm(g - c)
-        proj = (pts - c) @ u
-        sel = proj >= proj.max() - 1.5
-        pointe = pts[sel].mean(0)
+        diag["fg"] = fg
+
+        def polaire(xs, ys):
+            d = np.stack([xs, ys], 1).astype(float) - c
+            rho = np.hypot(d[:, 0], d[:, 1])
+            q = np.arctan2(d @ v, d @ u) * rho_b / px_mm   # écart latéral en mm au niveau du socle
+            return rho, q
+
+        # 1. fond uniforme ?
+        zy, zx = np.nonzero(zone)
+        _, qz = polaire(zx, zy)
+        hors = np.abs(qz) > demi
+        frac = float((fg[zy[hors], zx[hors]] > 0).mean()) if hors.any() else 0.0
+        if frac > cfg["fond_parasite_max"]:
+            return None, f"fond non uniforme autour de la tige ({frac:.0%}) : fond mat d'une seule couleur", diag
+
+        ys, xs = np.nonzero(fg)
+        if len(xs) == 0:
+            return None, "rien au pied prevu (pas de tige ?)", diag
+        rho, q = polaire(xs, ys)
+        dans = (np.abs(q) <= demi) & (rho >= rho0) & (rho <= rho1)
+        # 2. silhouette qui part du pied : axe réel (q0) estimé près du pied
+        pres_pied = dans & (rho <= rho_b + 3.0 * px_mm)
+        if pres_pied.sum() < cfg["aire_min_px"] / 4:
+            return None, "rien au pied prevu (pas de tige, ou --offset faux ?)", diag
+        q0 = float(np.median(q[pres_pied]))
+        diag["q0"] = q0
+        ang0 = q0 * px_mm / rho_b
+        diag["pied_reel"] = c + rho_b * (u * math.cos(ang0) + v * math.sin(ang0))
+        tige = dans & (np.abs(q - q0) <= r_t + 1.0)
+        rt, xt, yt = rho[tige], xs[tige], ys[tige]
+        occ = np.bincount(np.floor(rt - rho0).astype(int), minlength=int(rho1 - rho0) + 2)
+        i_pied_max = int(rho_b + 3.0 * px_mm - rho0)
+        occupe = np.nonzero(occ[:i_pied_max + 1])[0]
+        if len(occupe) == 0:
+            return None, "rien au pied prevu (pas de tige ?)", diag
+        i = int(occupe[0])
+        trou_max = max(2, int(cfg["trou_max_mm"] * px_mm))
+        fin_run, trou = i, 0
+        while i < len(occ):
+            if occ[i] > 0:
+                fin_run, trou = i, 0
+            else:
+                trou += 1
+                if trou > trou_max:
+                    break
+            i += 1
+        rho_t = rho0 + fin_run + 1.0
+        # 3. morceau séparé plus loin dans l'axe ?
+        plus_loin = int((rt > rho_t + trou_max).sum())
+        if plus_loin > cfg["aire_min_px"] / 2:
+            return None, "silhouette coupee : morceau separe plus loin (corps invisible ? objet ?)", diag
+        sel_run = rt <= rho_t
+        xt, yt, rt = xt[sel_run], yt[sel_run], rt[sel_run]
+        if len(xt) < cfg["aire_min_px"]:
+            return None, "silhouette trop petite", diag
+        masque_tige = np.zeros((h_img, w_img), np.uint8)
+        masque_tige[yt, xt] = 255
+        diag["masque_tige"] = masque_tige
+        # 4a. largeur d'une tige ?
+        largeurs = occ[int(rt.min() - rho0):fin_run + 1]
+        corps = largeurs[: max(1, int(len(largeurs) * 0.7))]
+        echelle = px_mm * (rho0 + np.arange(len(corps)) + int(rt.min() - rho0)) / rho_b
+        diam = float(np.median(corps / echelle))
+        if diam > cfg["diametre_tige_max_mm"] * 1.3:
+            return None, f"silhouette trop large ({diam:.0f} mm) : main, doigt ?", diag
+        # 4b. collée à un objet qui sort du secteur ?
+        n_lab, lab = cv2.connectedComponents(fg, connectivity=8)
+        ids_tige = np.unique(lab[yt, xt])
+        ids_tige = ids_tige[ids_tige > 0]
+        colle = np.isin(lab[ys, xs], ids_tige) & (np.abs(q - q0) > r_t + 1.5)
+        if colle.sum() > cfg["objet_colle_max"] * len(xt):
+            return None, "objet colle a la tige (ombre, doigt, regle ?)", diag
+        # 5. extrémité fine ?
+        pointe = np.stack([xt, yt], 1)[rt >= rho_t - 1.5].astype(float).mean(0)
+        diag["pointe"] = pointe
         mb = cfg["marge_bord_px"]
         if not (mb <= pointe[0] <= w_img - 1 - mb and mb <= pointe[1] <= h_img - 1 - mb):
-            return None, "pointe au bord de l'image"
-        # Vérifier que l'extrémité est POINTUE : si la caméra est trop près de l'axe de
-        # la tige, la pointe se cache dans le disque du haut de la tige et l'extrémité
-        # trouvée est le bord arrondi de la tige (fausse mesure).
-        v = np.array([-u[1], u[0]])
+            return None, "pointe au bord de l'image", diag
         d = cfg["controle_pointe_px"]
-        bout = pts[proj >= proj.max() - d]
-        largeur = float(np.ptp(bout @ v)) + 1.0
-        if largeur > cfg["largeur_pointe_max"] * d:
-            return None, f"pointe cachee/arrondie (largeur {largeur:.0f} px) : decaler la camera"
-        self.dessin.append(("tige", pts[::7]))
-        self.dessin.append(("pointe", pointe))
-        return pointe, ""
+        bout = occ[max(0, fin_run - d + 1):fin_run + 1]
+        if bout.max() > cfg["largeur_pointe_max"] * d:
+            return None, "bout large : pointe cachee (decaler la camera) ou objet contre la tige", diag
+        # 6. hauteur plausible sur cette image ?
+        rho_p = float(np.linalg.norm(pointe - c))
+        h_img_mm = H * (1.0 - rho_b / rho_p)
+        diag["h_image"] = h_img_mm
+        if h_img_mm < cfg["hauteur_min_mm"] - tol_h:
+            return None, f"point suivi trop bas (h~{h_img_mm:.0f} mm) : ce n'est pas la pointe", diag
+        if h_img_mm > cfg["hauteur_max_mm"] + tol_h:
+            return None, f"point suivi trop haut (h~{h_img_mm:.0f} mm) : objet parasite ?", diag
+        return pointe, "", diag
 
     # -- traitement d'une image ----------------------------------------------
     def traiter(self, img, t):
         cfg = self.cfg
-        self.dessin = []
-        self.masque_debug = None
+        self.diags = {}
         h_img, w_img = img.shape[:2]
         if self.c is None:
             self.c = (np.array([self.K[0, 2], self.K[1, 2]]) if self.K is not None
@@ -522,8 +625,9 @@ class Mesureur:
                 cv2.fillConvexPoly(masque_marqueurs, np.int32(gros), 255)
         infos = {}
         for i, coins in vus.items():
-            self.dessin.append(("marqueur", (i, coins)))
-            pointe, raison = self.detecter_pointe(img, coins, masque_marqueurs)
+            pointe, raison, diag = self.detecter_pointe(img, coins, masque_marqueurs)
+            diag["coins"] = coins
+            self.diags[i] = diag
             p = self.passages.get(i)
             if p is None:
                 p = self.passages[i] = Passage(i)
@@ -533,14 +637,19 @@ class Mesureur:
             while p.histo and t - p.histo[0][0] > 3.0:
                 p.histo.popleft()
             infos[i] = raison
-            if pointe is not None:
+            if pointe is None:
+                p.n_rejets += 1
+                p.rejets[raison.split(" (")[0].split(" :")[0]] += 1
+            else:
                 t_u = self.non_distordu(pointe)[0]
                 if not p.M or np.linalg.norm(m_u - p.M[-1]) > 0.5:
                     p.M.append(m_u)
                     p.P.append(t_u)
+                    p.Hi.append(diag["h_image"])
                     if len(p.M) > 400:
                         p.M.pop(0)
                         p.P.pop(0)
+                        p.Hi.pop(0)
         # oublier les marqueurs sortis du champ -> le prochain passage est un nouveau cycle
         for i in list(self.passages):
             if t - self.passages[i].vu > cfg["oubli_marqueur_s"]:
@@ -563,6 +672,7 @@ class Mesureur:
 
     def evaluer(self, p):
         r = estimer_hauteur(p.M, p.P, self.cfg)
+        verifier_coherence(r, p.Hi, self.cfg)
         etat, texte = decider(r, self.cfg)
         p.resultat, p.etat, p.texte = r, etat, texte
         return r, etat, texte
@@ -587,7 +697,7 @@ class Mesureur:
                 cv2.fillConvexPoly(mm, np.int32(ctr + 1.6 * (coins - ctr)), 255)
             for coins, i in zip(coins_l, ids.flatten()):
                 coins = coins.reshape(4, 2)
-                pointe, _ = self.detecter_pointe(img, coins, mm)
+                pointe, _, _ = self.detecter_pointe(img, coins, mm)
                 if pointe is None:
                     continue
                 acc.setdefault(int(i), []).append(
@@ -728,20 +838,42 @@ def texte(img, s, y, coul=(255, 255, 255), taille=0.7):
     cv2.putText(img, s, (12, y), cv2.FONT_HERSHEY_SIMPLEX, taille, coul, 2)
 
 
-def dessiner(img, mes, actif):
-    for nature, val in mes.dessin:
-        if nature == "marqueur":
-            i, coins = val
-            cv2.polylines(img, [np.int32(coins)], True, (255, 0, 255) if i == actif else (150, 0, 150), 2)
-            cv2.putText(img, f"id {i}", tuple(np.int32(coins[0] + [0, -8])),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 0, 255), 2)
-        elif nature == "pied":
-            cv2.drawMarker(img, tuple(np.int32(val)), (255, 255, 0), cv2.MARKER_CROSS, 14, 2)
-        elif nature == "tige":
-            for q in val:
-                img[int(q[1]), int(q[0])] = (0, 255, 255)
-        elif nature == "pointe":
-            cv2.circle(img, tuple(np.int32(val)), 7, (0, 0, 255), 2)
+def dessiner(img, mes, actif, infos, debug=False):
+    """Légende : cadre magenta = marqueur ; secteur cyan = où la tige peut être ;
+    cadre gris = zone de contrôle du fond ; croix cyan = pied prévu ; rond cyan = pied
+    retrouvé ; contour jaune = silhouette retenue ; rond rouge = pointe suivie (image
+    acceptée) ; rond orange barré = extrémité trouvée mais image rejetée."""
+    for i, dg in mes.diags.items():
+        if debug and "fg" in dg:
+            vert = dg["fg"] > 0
+            img[vert] = (0.4 * img[vert] + 0.6 * np.array([0, 255, 0])).astype(np.uint8)
+        coins = dg["coins"]
+        cv2.polylines(img, [np.int32(coins)], True, (255, 0, 255) if i == actif else (150, 0, 150), 2)
+        cv2.putText(img, f"id {i}", tuple(np.int32(coins[0] + [0, -8])),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 0, 255), 2)
+        if "zone" in dg:
+            cv2.polylines(img, [np.int32(dg["zone"])], True, (130, 130, 130), 1)
+        if "secteur" in dg:
+            cv2.polylines(img, [np.int32(dg["secteur"])], True, (255, 255, 0), 1)
+        cv2.drawMarker(img, tuple(np.int32(dg["pied"])), (255, 255, 0), cv2.MARKER_CROSS, 16, 2)
+        if "pied_reel" in dg:
+            cv2.circle(img, tuple(np.int32(dg["pied_reel"])), 6, (255, 255, 0), 2)
+            if abs(dg.get("q0", 0)) > 2:
+                cv2.putText(img, f"pied decale {dg['q0']:+.0f} mm", tuple(np.int32(dg["pied_reel"] + [10, 20])),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 0), 2)
+        if "masque_tige" in dg:
+            cnts, _ = cv2.findContours(dg["masque_tige"], cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            cv2.drawContours(img, cnts, -1, (0, 255, 255), 2)
+        if "pointe" in dg:
+            pt = tuple(np.int32(dg["pointe"]))
+            if not infos.get(i):
+                cv2.line(img, tuple(np.int32(mes.c)), pt, (0, 200, 0), 1)
+                cv2.circle(img, pt, 9, (0, 0, 255), 2)
+                cv2.putText(img, f"pointe h~{dg['h_image']:.0f}", (pt[0] + 12, pt[1] - 10),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+            else:
+                cv2.circle(img, pt, 9, (0, 165, 255), 2)
+                cv2.line(img, (pt[0] - 9, pt[1] - 9), (pt[0] + 9, pt[1] + 9), (0, 165, 255), 2)
     if mes.c is not None:
         cv2.drawMarker(img, tuple(np.int32(mes.c)), (0, 255, 0), cv2.MARKER_TILTED_CROSS, 16, 1)
 
@@ -770,10 +902,11 @@ def boucle(cfg, args):
     debug = False
     calibs = []
     dernier_global = None  # (id, r, etat, texte)
+    t_resultat = time.time()
     fen = "Hauteur asperge (vue de dessus)"
     cv2.namedWindow(fen, cv2.WINDOW_NORMAL)
     print("Touches : q quitter | ESPACE vue manuelle (mode 2 vues) | x remise a zero | "
-          "m mesurer maintenant | c calibrer H (avec --ref) | d masque | s photo")
+          "m mesurer maintenant | c calibrer H (avec --ref) | d pixels 'tige' en vert | s photo")
     while True:
         ok, img = cap.read()
         if not ok:
@@ -781,9 +914,8 @@ def boucle(cfg, args):
             break
         t = time.time()
         actif, infos = mes.traiter(img, t)
-        aff = img.copy() if not debug or mes.masque_debug is None else \
-            cv2.cvtColor(mes.masque_debug, cv2.COLOR_GRAY2BGR)
-        dessiner(aff, mes, actif)
+        aff = img.copy()
+        dessiner(aff, mes, actif, infos, debug)
 
         # ---- cycle automatique : mesure à l'arrêt du chariot --------------
         p = mes.passages.get(actif) if actif is not None else None
@@ -793,6 +925,7 @@ def boucle(cfg, args):
                     p.evalue_a_cet_arret = True
                     r, etat, txt = mes.evaluer(p)
                     dernier_global = (p.id, r, etat, txt)
+                    t_resultat = t
                     journaliser(r, p.id, etat, args.vrai, "auto")
                     if ard is not None and not p.envoye:
                         ard.envoyer(p.id, r["h"], etat)
@@ -808,22 +941,37 @@ def boucle(cfg, args):
                    f"  {'[MODE 2 VUES]' if mode_2vues else '[AUTO]'}", y)
         y += 30
         if actif is None:
-            texte(aff, "Aucun marqueur ArUco visible", y, (0, 165, 255))
+            texte(aff, "IMAGE ACTUELLE : aucun marqueur ArUco visible", y, (0, 165, 255))
+            y += 30
         else:
+            raison = infos.get(actif)
+            dg = mes.diags.get(actif, {})
+            if raison:
+                texte(aff, f"IMAGE ACTUELLE id {actif} : REJETEE - {raison}", y, (0, 165, 255))
+            else:
+                texte(aff, f"IMAGE ACTUELLE id {actif} : pointe suivie (h sur cette image ~{dg['h_image']:.0f} mm)",
+                      y, (0, 220, 0))
+            y += 30
             pa = mes.passages.get(actif)
-            n = len(pa.M) if pa else 0
-            etat_mvt = "ARRET" if pa and mes.est_arrete(pa, t) else "en mouvement"
-            texte(aff, f"Asperge id {actif} : {n} images utiles, chariot {etat_mvt}"
-                       f"{'  (' + infos.get(actif) + ')' if infos.get(actif) else ''}", y)
-        y += 30
+            if pa:
+                etat_mvt = "ARRET" if mes.est_arrete(pa, t) else "en mouvement"
+                princ = pa.rejets.most_common(1)
+                texte(aff, f"PASSAGE EN COURS id {actif} : {len(pa.M)} images acceptees, {pa.n_rejets} rejetees"
+                           f"{' (surtout : ' + princ[0][0] + ')' if princ else ''} - chariot {etat_mvt}",
+                      y, (230, 230, 230), 0.6)
+                y += 30
+        y += 6
         if mode_2vues:
             for i, n in {i: len(v) for i, v in mes.vues_manuelles.items()}.items():
                 texte(aff, f"  id {i} : {n} vue(s) capturee(s)", y)
                 y += 26
             for i, (r, etat, txt) in mes.evaluer_vues_manuelles().items():
                 dernier_global = (i, r, etat, txt)
+                t_resultat = t
         if dernier_global:
             i, r, etat, txt = dernier_global
+            texte(aff, f"DERNIER RESULTAT (id {i}, il y a {t - t_resultat:.0f} s) :", y, (200, 200, 200), 0.6)
+            y += 30
             if r["h"] is not None:
                 texte(aff, f"id {i} : profondeur pointe Z = {r['Z']:.1f} mm   k = {r['k']:.4f}", y)
                 y += 34
@@ -874,6 +1022,7 @@ def boucle(cfg, args):
             elif p is not None:
                 r, etat, txt = mes.evaluer(p)
                 dernier_global = (p.id, r, etat, txt)
+                t_resultat = t
                 journaliser(r, p.id, etat, args.vrai, "manuel")
                 if ard is not None:
                     ard.envoyer(p.id, r["h"], etat)
