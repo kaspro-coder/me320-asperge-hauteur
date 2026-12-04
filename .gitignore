@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+# fichiers propres à chaque machine / essais
+config_asperge.json
+calibration_camera.npz
+mesures.csv
+photo_*.png
+.DS_Store

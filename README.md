@@ -1,0 +1,233 @@
+# ME-320 – Hauteur des asperges par webcam en vue de dessus
+
+## 1. Principe : pourquoi ça marche avec une seule webcam
+
+Une seule image prise du dessus ne donne pas la profondeur. **Le déplacement du chariot,
+lui, la donne.** Un **marqueur ArUco** (petit carré noir et blanc imprimé) est collé sur le
+**dessus du socle**, à côté de la tige. Quand la caméra avance de ΔX :
+
+```
+le marqueur  (profondeur connue Hm) se déplace dans l'image de  Δu_m = f·ΔX / Hm
+la pointe    (profondeur Z inconnue) se déplace de              Δu_p = f·ΔX / Z
+
+  k = Δu_p / Δu_m = Hm / Z        Z = Hm / k        hauteur h = H − Z
+```
+
+* **ΔX (vitesse à la main) et f (focale) s'annulent** : on n'a besoin ni de mesurer
+  le déplacement, ni de connaître la focale. Le marqueur, situé à une profondeur connue,
+  sert de règle.
+* `k` n'est pas calculé sur 2 images mais par **régression sur toutes les images du passage**
+  (30 à 50 images). Les images aberrantes sont rejetées, ce qui réduit le bruit et fournit une
+  incertitude ±σ.
+* **Le numéro du marqueur identifie l'asperge**, aussi bien à l'aller qu'au retour. Quand le
+  marqueur sort du champ, un nouveau passage commence.
+* **Le déclenchement est automatique** : on accumule des images pendant que le chariot roule.
+  Quand le marqueur reste immobile 0,5 s (le chariot s'est arrêté devant l'asperge), on
+  calcule et on envoie **une seule** mesure valide à l'Arduino.
+* **Où est la pointe ?** Avec une caméra verticale, toutes les verticales se projettent
+  sur des droites qui passent par le centre de l'image. Le point le plus haut de la tige est
+  donc celui qui est **le plus loin du centre de l'image**.
+
+### ⚠️ Contrainte géométrique découverte en simulation (importante)
+
+Si la caméra passe **juste au-dessus** de la tige, la pointe se cache dans le disque formé
+par le haut de la tige : on ne la voit pas. La caméra doit voir la tige **un peu de biais**.
+Il faut un **décalage latéral** entre l'axe de la caméra et l'axe des tiges tel que :
+
+```
+décalage Y  >  rayon de la tige × profondeur de la pointe / longueur du cône de la pointe
+```
+
+Avec une tige de Ø10 mm et une pointe conique de 15 mm de long, cela donne **Y ≈ 45 mm**.
+Le programme vérifie à chaque image que la pointe est bien fine. Sinon, il affiche
+`pointe cachee/arrondie : decaler la camera`.
+
+**Orientation de la webcam** : tourne-la pour que le **grand côté de l'image soit
+perpendiculaire au rail**. Le décalage de 45 mm tombe alors dans la largeur de l'image.
+
+Résultat de `test_synthetique.py` (H = 180 mm, décalage 45 mm, **sans calibration**) :
+
+| vraie | mesurée | décision |
+|---|---|---|
+| 77,5 | 77,82 ± 0,40 | COURT |
+| 80,0 | 80,47 ± 0,40 | INCERTAIN → pince ouverte (corrigé en COURT après calibration) |
+| 82,5 | 82,91 ± 0,40 | OK |
+| 100 | 100,22 ± 0,40 | OK |
+
+Le biais d'environ +0,4 mm vient de la forme de la pointe. **La calibration sur un objet de
+référence le supprime** (§5). Ce sont des images de synthèse : seul l'essai réel compte.
+
+---
+
+## 2. PREMIER ESSAI PHYSIQUE (avant tout le reste)
+
+But : savoir si **cette** webcam, montée verticalement, distingue 80 de 82,5 mm.
+
+1. **Netteté de près.** Mets la webcam à environ 180 mm au-dessus de la table, objectif
+   vers le bas. Place un crayon taillé vertical (pâte à fixe) à 80 mm de haut. Si la pointe
+   est floue dans l'aperçu, monte la caméra (200 à 220 mm) ou ajoute une lentille
+   d'appoint (+2 dioptries). **Une pointe floue suffit à rendre l'essai inexploitable.**
+2. **Pointe visible.** Décale la caméra d'environ 45 mm sur le côté et vérifie que
+   l'aperçu montre un **cercle rouge sur la pointe**, et non sur le bord de la tige.
+3. **Distinction.** Fais 5 passages avec un objet de 80 mm, puis 5 avec un objet de
+   82,5 mm (§6), et lance `--analyser`. Il faut que `max(80) < 81,25 < min(82,5)`.
+
+Si la précision est insuffisante, voici ce qui rend le montage exploitable, par ordre
+d'efficacité :
+* **un fond noir mat** (feutrine) sous les socles et sur le profilé : la tige ressort
+  nettement quel que soit l'éclairage ;
+* la **calibration de distorsion** (`--calibrer-camera`, damier imprimé) ;
+* un **objet de référence imprimé à 80,0 mm exactement**, avec la même pointe que les
+  asperges, pour la calibration de H (§5) ;
+* une **course d'au moins 3 cm** avant l'arrêt, pour que le marqueur se déplace d'au moins
+  80 px ;
+* un **éclairage local** (LED blanche diffuse près de la caméra) si la salle est sombre.
+
+Tant que ces critères ne sont pas atteints, laisse **la pince désactivée** : la mesure
+s'affiche et l'Arduino répond, mais il ne récolte pas.
+
+---
+
+## 3. Installation (Terminal du Mac)
+
+Copie le dossier du projet dans `~/webcam-test/asperge` (clé USB, AirDrop…), puis :
+
+```bash
+cd ~/webcam-test/asperge
+~/webcam-test/bin/python -c "import cv2; print(cv2.__version__, hasattr(cv2, 'aruco'))"
+```
+* Si tu vois `False` ou une version inférieure à 4.7 :
+  `~/webcam-test/bin/python -m pip install --upgrade opencv-python`
+* Pour la liaison série : `~/webcam-test/bin/python -m pip install pyserial`
+* Si l'image reste noire : **Réglages Système → Confidentialité et sécurité → Caméra →
+  autoriser Terminal**, puis relance le Terminal.
+
+Vérification sans caméra (environ 1 min ; doit afficher COURT / … / OK) :
+```bash
+~/webcam-test/bin/python test_synthetique.py
+```
+
+## 4. Choisir la PC-LM1E et imprimer les repères
+
+```bash
+~/webcam-test/bin/python asperge_hauteur.py --choisir-camera
+```
+Chaque caméra s'affiche l'une après l'autre. Appuie sur **o** quand tu vois l'image de la
+PC-LM1E (pas ton visage), **n** pour passer à la suivante. L'index est enregistré dans
+`config_asperge.json`.
+
+```bash
+~/webcam-test/bin/python asperge_hauteur.py --generer-impressions
+open marqueurs_aruco_A4.png
+```
+Imprime à **100 %** (pas « ajuster à la page »). Mesure ensuite **au pied à coulisse le
+côté du carré noir** d'un marqueur, par exemple 15,1 mm. Garde le bord blanc autour du carré.
+
+Calibration de distorsion (optionnelle mais conseillée) : imprime
+`damier_calibration_A4.png`, colle-le sur un carton rigide et lance
+`~/webcam-test/bin/python asperge_hauteur.py --calibrer-camera`. Présente le damier sous la
+caméra dans **15 positions différentes** (coins de l'image, damier incliné) en appuyant sur
+**ESPACE** à chaque position, puis sur **c**.
+
+## 5. Les distances à mesurer et où les saisir
+
+| Quoi | Entre quels points | Où la saisir |
+|---|---|---|
+| **H** | **face avant de l'objectif** (lentille) → **dessus du socle noir**, à la verticale | `--H 180.5` |
+| côté du marqueur | côté du carré **noir** imprimé | `--marqueur-mm 15.1` |
+| position de la tige | **centre du marqueur → axe de la tige** (ex. 22 mm) | `--offset 0 -22` |
+| hauteur de cale du marqueur | si le marqueur n'est pas collé directement sur le dessus du socle | `marqueur_au_dessus_socle_mm` dans `config_asperge.json` |
+
+**Pose du marqueur** : colle-le à plat sur le dessus du socle, **flèche imprimée tournée
+vers la tige**, et du **côté où passe la caméra**, sinon l'image de la tige le masque. Si le
+socle est trop petit, colle le marqueur sur une petite plaque noire dont le dessus est à la
+même hauteur que le dessus du socle. Mets **un marqueur différent par asperge** (id 0, 1, 2…).
+
+**Calibration de H** (chez toi avec la hauteur provisoire, puis à refaire sur le robot) :
+mesure H à la règle et saisis-le avec `--H`. Ensuite, avec un objet de référence d'exactement
+80,0 mm :
+```bash
+~/webcam-test/bin/python asperge_hauteur.py --test --ref 80.0
+```
+Fais un passage, attends le résultat, puis appuie sur **c**. Recommence 5 fois, puis appuie
+sur **w** pour enregistrer la moyenne de H. Cette calibration absorbe l'erreur de la règle
+et le biais de pointe.
+
+## 6. Protocole d'essai (objets 77,5 / 80 / 82,5 mm)
+
+**Objets** : trois asperges imprimées de 77,5, 80,0 et 82,5 mm (dessus du socle → pointe),
+vérifiées au pied à coulisse, avec la **même forme de pointe** que les vraies.
+
+Pour chaque objet, fais 10 passages. Un passage consiste à partir à environ 4 cm avant
+l'objet, pousser le chariot, s'arrêter devant et attendre le résultat. Varie la vitesse et
+fais-en la moitié **dans le sens retour**.
+```bash
+~/webcam-test/bin/python asperge_hauteur.py --test --vrai 77.5
+~/webcam-test/bin/python asperge_hauteur.py --test --vrai 80
+~/webcam-test/bin/python asperge_hauteur.py --test --vrai 82.5
+~/webcam-test/bin/python asperge_hauteur.py --analyser
+```
+Toutes les mesures sont enregistrées dans `mesures.csv`. `--analyser` affiche, pour chaque
+hauteur, la moyenne, le biais, l'écart-type, le min/max et le nombre de OK / COURT / INC.
+
+**Critères pour activer la pince** :
+1. **aucun OK pour 77,5 ni pour 80** (le programme affiche `DANGER: recolte a tort` sinon) ;
+2. `max(80) < 81,25 < min(82,5)` → `OUI` ;
+3. séparation 80 / 82,5 > 4 σ ;
+4. |biais| < 0,5 mm, sinon refaire la calibration de H ;
+5. moins de 20 % d'INCERTAIN pour 82,5 (sinon on perd des récoltes, mais sans danger).
+
+Recommence le protocole sur le robot avec la vraie valeur de H, sous l'éclairage de la démo.
+
+**Mode 2 vues (premier test simple, sans rail)** : place l'objet, appuie sur **ESPACE**
+(vue 1), fais glisser la caméra de 3 cm le long d'une règle, appuie sur **ESPACE** (vue 2).
+La hauteur s'affiche. Appuie sur **m** pour l'enregistrer et **x** pour recommencer. La
+distance de 3 cm n'entre pas dans le calcul : elle sert seulement à avoir assez de
+déplacement.
+
+## 7. Touches de la fenêtre
+
+| touche | action |
+|---|---|
+| q | quitter |
+| ESPACE | capturer une vue (mode 2 vues) |
+| m | mesurer et envoyer maintenant |
+| x | remise à zéro (nouveau cycle) |
+| c / w | calibration de H avec `--ref` / enregistrer H |
+| d | afficher le masque de détection (blanc = tige) |
+| s | photo de l'image brute |
+
+À l'écran : la **croix verte** marque le centre optique, le **cadre magenta** le marqueur,
+la **croix cyan** le pied prévu de la tige, les **points jaunes** la tige et le **cercle
+rouge** la pointe. Le texte affiche **Z** (profondeur de la pointe), **HAUTEUR ± σ** et l'état
+en couleur : vert = OK, rouge = TROP COURT, orange = INCERTAIN avec sa raison.
+
+## 8. Liaison série Python → Arduino
+
+**Message** (9600 bauds, une ligne) : `L,<id>,<longueur en 1/10 mm>,<etat>`
+
+```
+L,3,826,OK       asperge 3, 82,6 mm, longueur > 80 mm certaine
+L,3,801,COURT    80,1 mm : on laisse
+L,3,-1,INC       pointe absente ou mesure ambiguë : on laisse
+```
+L'Arduino répond par exemple `ACK,3,RECOLTE`, `ACK,3,LAISSE_COURTE`, `ACK,3,LAISSE_INCERTAIN`
+ou `ACK,3,LAISSE_COULEUR`. La réponse s'affiche dans la fenêtre.
+
+* Python n'envoie **qu'une mesure valide (OK/COURT) par passage**. Un INC peut être renvoyé
+  si l'opérateur repousse le chariot puis l'arrête de nouveau.
+* `arduino/asperge_recolte/asperge_recolte.ino` récolte **seulement si** l'état est `OK`,
+  la longueur > 800 dixièmes, la mesure a moins de 5 s **et** `couleurOK()` est vrai. Dans
+  tous les autres cas, **la pince reste ouverte**. Chaque mesure n'est utilisée qu'une fois.
+* Ton sketch existant n'était pas dans le projet. Copie le bloc **« BLOC D'INTÉGRATION
+  WEBCAM »** et les 3 lignes `[INTEG]`, puis remplace `couleurOK()` et `sequenceRecolte()`
+  par ton code (LED 7 / LDR A0, pince 11, bras 12).
+* **Ferme le moniteur série de l'IDE Arduino** avant de lancer Python : un seul programme à la
+  fois peut ouvrir le port.
+
+Lancement sur le robot :
+```bash
+cd ~/webcam-test/asperge
+~/webcam-test/bin/python asperge_hauteur.py --port auto
+```
+Si plusieurs ports existent : `ls /dev/cu.usbmodem*`, puis `--port /dev/cu.usbmodemXXXX`.
