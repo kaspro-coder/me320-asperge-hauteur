@@ -354,12 +354,12 @@ asperges, jamais les mains ni les règles. Compte environ 5 s par image.
 Une fois depuis le Mac, envoie le projet avec tes photos (remplace `GASPAR` par ton nom
 d'utilisateur EPFL) :
 ```bash
-rsync -av --exclude '.venv-ia' --exclude 'dataset/yolo' ~/webcam-test/asperge/ GASPAR@kuma.hpc.epfl.ch:/scratch/GASPAR/asperge/
-ssh GASPAR@kuma.hpc.epfl.ch
+rsync -av --exclude '.venv-ia' --exclude 'dataset/yolo' ~/webcam-test/asperge/ kasbane@kuma.hpc.epfl.ch:/scratch/kasbane/asperge/
+ssh kasbane@kuma.hpc.epfl.ch
 ```
 Puis, sur Kuma :
 ```bash
-cd /scratch/GASPAR/asperge
+cd /scratch/kasbane/asperge
 bash scitas/installer.sh                                   # une seule fois
 sacctmgr show assoc user=$USER format=account%30           # ton compte Slurm
 nano scitas/entrainer_yolo.sbatch                          # remplace CHANGER_MOI par ce compte
@@ -372,7 +372,7 @@ Le calcul prend de 10 à 30 minutes sur un GPU L40S. La fin du fichier `.out` af
 est bonne.** Récupère ensuite le modèle sur le Mac :
 ```bash
 mkdir -p ~/webcam-test/asperge/modeles
-scp GASPAR@kuma.hpc.epfl.ch:/scratch/GASPAR/asperge/modeles/asperge_pose.pt ~/webcam-test/asperge/modeles/
+scp kasbane@kuma.hpc.epfl.ch:/scratch/kasbane/asperge/modeles/asperge_pose.pt ~/webcam-test/asperge/modeles/
 ```
 Si tu n'as pas accès à SCITAS, l'entraînement marche aussi sur le Mac, en 1 à 2 h :
 `~/webcam-test/bin/python yolo_asperge.py entrainer`.
