@@ -64,6 +64,9 @@ CONFIG_DEFAUT = {
     # épaisseur du marqueur au-dessus du dessus du socle (papier collé ~0.1 mm ;
     # si le marqueur est sur une cale, mettre la hauteur de la cale)
     "marqueur_au_dessus_socle_mm": 0.0,
+    # correction de biais de pointe (mm), calculée par analyse_session.py sur des
+    # asperges de hauteur connue : h = H - (H - e)/k + correction
+    "correction_hauteur_mm": 0.0,
     # côté du carré NOIR du marqueur imprimé, mesuré au pied à coulisse
     "taille_marqueur_mm": 15.0,
     # position de l'axe de la tige par rapport au centre du marqueur, dans le
@@ -140,7 +143,26 @@ def sauver_config(cfg):
 # ---------------------------------------------------------------------------
 # Caméra
 # ---------------------------------------------------------------------------
+def camera_externe_linux():
+    """Index de la première webcam USB (pas la caméra intégrée du portable), sinon None."""
+    import glob
+    for d in sorted(glob.glob("/sys/class/video4linux/video*"), key=lambda x: int(x.rsplit("video", 1)[1])):
+        try:
+            nom = open(os.path.join(d, "name")).read().strip()
+            idx = open(os.path.join(d, "index")).read().strip()
+        except OSError:
+            continue
+        if idx == "0" and "integrated" not in nom.lower():   # index 0 = flux image (1 = métadonnées)
+            return int(d.rsplit("video", 1)[1]), nom
+    return None
+
+
 def ouvrir_camera(index, largeur, hauteur):
+    if sys.platform.startswith("linux") and not os.path.exists(f"/dev/video{index}"):
+        ext = camera_externe_linux()
+        if ext is not None:
+            print(f"Caméra {index} absente : webcam USB trouvée en {ext[0]} ({ext[1]})")
+            index = ext[0]
     if sys.platform == "darwin":
         cap = cv2.VideoCapture(index, cv2.CAP_AVFOUNDATION)
     elif sys.platform.startswith("linux"):
@@ -367,7 +389,7 @@ def estimer_hauteur(M, P, cfg):
         r["raison"] = "pointe plus loin que le socle ?"
         return r
     Z = Hm / k
-    h = H - Z
+    h = H - Z + cfg.get("correction_hauteur_mm", 0.0)
     sh = Hm * sk / k ** 2
     sigma = math.sqrt(sh ** 2 + cfg["erreur_systematique_mm"] ** 2)
     r.update(Z=Z, h=h, sigma=sigma)
@@ -845,7 +867,7 @@ class Mesureur:
                 Z = Hm / k
                 sk = 1.0 * math.sqrt(2) / dM
                 sh = Hm * sk / k ** 2
-                r.update(k=k, Z=Z, h=H - Z,
+                r.update(k=k, Z=Z, h=H - Z + cfg2.get("correction_hauteur_mm", 0.0),
                          sigma=math.sqrt(sh ** 2 + cfg2["erreur_systematique_mm"] ** 2))
                 r["valide"] = dM >= cfg2["etendue_min_px"]
                 r["raison"] = "" if r["valide"] else f"deplacement trop faible ({dM:.0f} px)"

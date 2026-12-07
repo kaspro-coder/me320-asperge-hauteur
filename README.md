@@ -1,5 +1,8 @@
 # ME-320 – Hauteur des asperges par webcam en vue de dessus
 
+> **Session sur le vrai dispositif (30 min) : suivre [PROTOCOLE_SESSION.md](PROTOCOLE_SESSION.md)** —
+> `session_robot.py` enregistre tout, `analyse_session.py` recalibre et donne la précision après coup.
+
 ## 1. Principe : pourquoi ça marche avec une seule webcam
 
 Une seule image prise du dessus ne donne pas la profondeur. **Le déplacement du chariot,

@@ -12,3 +12,5 @@ modeles/
 *.pt
 dataset_synth/
 scitas/yolo_*.out
+sessions/
+archives/
