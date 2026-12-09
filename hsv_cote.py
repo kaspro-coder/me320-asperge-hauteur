@@ -64,6 +64,7 @@ def modele(calib):
 
 
 def mesurer(img, zone, s):
+    mesurer.raison = "aucune silhouette de cette couleur"
     """Retourne (longueur_px, haut, bas, masque_zone) ou None."""
     x, y, w, h = zone
     sous = img[y:y + h, x:x + w]
@@ -93,6 +94,13 @@ def mesurer(img, zone, s):
     bas = c + t1 * u + np.array([x, y])
     masque = np.zeros(lab.shape, np.uint8)
     masque[lab == i] = 255
+    # une extrémité collée au bord de la zone = silhouette coupée (socle, pince… de même couleur)
+    for nom, p in (("haut/gauche", c + t0 * u), ("bas/droite", c + t1 * u)):
+        if p[0] < 3 or p[1] < 3 or p[0] > w - 4 or p[1] > h - 4:
+            mesurer.raison = (f"COUPE au bord de la zone ({nom}) : la silhouette continue "
+                              f"(socle ou piece de meme couleur collee) -> fond blanc ou zone plus large")
+            return None, masque
+    mesurer.raison = ""
     return (float(t1 - t0), haut, bas), masque
 
 
@@ -178,7 +186,7 @@ def main():
                 lignes.append("pas etalonne : asperge connue + touche c")
         else:
             coul = (0, 165, 255)
-            lignes.append("pas de silhouette stable : zone (z), couleur (v/n), curseurs HSV")
+            lignes.append(getattr(mesurer, "raison", "") or "pas de silhouette stable : zone (z), couleur (v/n), curseurs HSV")
         if saisie:
             lignes.insert(0, f"{'ETALONNAGE' if saisie[0] == 'c' else 'MESURE'} - vraie hauteur en mm : "
                              f"{saisie[1]}_   (ENTREE valider, ECHAP annuler"
