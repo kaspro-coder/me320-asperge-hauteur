@@ -153,6 +153,7 @@ def main():
     if nouveau:
         w.writerow(["date", "couleur", "longueur_px", "sigma_px", "h_mm", "vraie_mm", "erreur_mm", "a", "b"])
     inverser = False
+    base_ref = np.array(calib["base_ref"]) if "base_ref" in calib else None
     saisie = None            # (action, texte tapé) : la hauteur se tape DANS la fenêtre
     while True:
         ok, img = cap.read()
@@ -168,8 +169,14 @@ def main():
         res, masque = (None, None) if wz == 0 else mesurer(img, zone, s)
         if res:
             L, haut, bas = res                  # haut = POINTE, bas = BASE
+            # base stable : le bout le plus proche de la base précédente (ou de celle choisie avec i)
+            if base_ref is not None and np.linalg.norm(haut - base_ref) < np.linalg.norm(bas - base_ref):
+                haut, bas = bas, haut
             if inverser:
                 haut, bas = bas, haut
+                inverser = False
+            base_ref = bas.copy()
+            calib["base_ref"] = [float(bas[0]), float(bas[1])]
             hist.append(L)
             cv2.line(aff, tuple(np.int32(haut)), tuple(np.int32(bas)), (0, 0, 255), 2)
             cv2.drawMarker(aff, tuple(np.int32(haut)), (0, 255, 255), cv2.MARKER_CROSS, 20, 2)
@@ -264,10 +271,10 @@ def main():
         elif k == ord("c") and len(hist) >= 5:
             saisie = ("c", "")
         elif k == ord("i"):
-            inverser = not inverser
-            print("  pointe et base inversées" if inverser else "  pointe/base automatiques")
+            inverser = True
+            print("  pointe et base inversées")
         elif k == ord("e"):
-            calib = {"points": []}
+            calib = {"points": [], **({"base_ref": calib["base_ref"]} if "base_ref" in calib else {})}
             json.dump(calib, open(F_CALIB, "w"))
             print("  étalonnage effacé")
         elif k == ord("m") and h_mm is not None:
@@ -277,6 +284,7 @@ def main():
             cv2.imwrite(f, img)
             print("  photo", f)
     fcsv.close()
+    json.dump(calib, open(F_CALIB, "w"), indent=2)
     cv2.destroyAllWindows()
 
 
