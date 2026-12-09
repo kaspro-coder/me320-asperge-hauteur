@@ -128,6 +128,7 @@ def main():
     w = csv.writer(fcsv)
     if nouveau:
         w.writerow(["date", "couleur", "longueur_px", "sigma_px", "h_mm", "vraie_mm", "erreur_mm", "a", "b"])
+    saisie = None            # (action, texte tapé) : la hauteur se tape DANS la fenêtre
     while True:
         ok, img = cap.read()
         if not ok:
@@ -178,10 +179,40 @@ def main():
         else:
             coul = (0, 165, 255)
             lignes.append("pas de silhouette stable : zone (z), couleur (v/n), curseurs HSV")
+        if saisie:
+            lignes.insert(0, f"{'ETALONNAGE' if saisie[0] == 'c' else 'MESURE'} - vraie hauteur en mm : "
+                             f"{saisie[1]}_   (ENTREE valider, ECHAP annuler"
+                             f"{', ENTREE vide = inconnue' if saisie[0] == 'm' else ''})")
         for k, t in enumerate(lignes):
             ah.texte(aff, t, 30 + 32 * k, coul if k == len(lignes) - 1 else (255, 255, 255), 0.8)
         cv2.imshow(FEN, aff)
         k = cv2.waitKey(1 if not a.video else 30) & 0xFF
+        if saisie and k != 255:
+            if k in (13, 10):
+                act, txt = saisie
+                saisie = None
+                Lm = float(np.median(hist)) if len(hist) >= 5 else None
+                try:
+                    v = float(txt.replace(",", ".")) if txt else None
+                except ValueError:
+                    print("  saisie invalide")
+                    continue
+                if act == "c" and v and Lm:
+                    calib["points"].append([Lm, v, couleur])
+                    json.dump(calib, open(F_CALIB, "w"), indent=2)
+                    print(f"  étalonnage : {Lm:.1f} px = {v} mm ; modèle {modele(calib)}")
+                elif act == "m" and h_mm is not None:
+                    w.writerow([time.strftime("%Y-%m-%d %H:%M:%S"), couleur, f"{Lm:.2f}", f"{np.std(hist):.2f}",
+                                f"{h_mm:.2f}", v if v else "", f"{h_mm - v:+.2f}" if v else "", mod[0], mod[1]])
+                    fcsv.flush()
+                    print(f"  mesure {h_mm:.2f} mm" + (f", vraie {v}, erreur {h_mm - v:+.2f} mm" if v else ""))
+            elif k == 27:
+                saisie = None
+            elif k == 8:
+                saisie = (saisie[0], saisie[1][:-1])
+            elif chr(k) in "0123456789.,":
+                saisie = (saisie[0], saisie[1] + chr(k))
+            continue
         if k == ord("q"):
             break
         elif k == ord("z"):
@@ -193,26 +224,13 @@ def main():
             poser_curseurs()
             hist.clear()
         elif k == ord("c") and len(hist) >= 5:
-            Lm = float(np.median(hist))
-            try:
-                v = float(input(f"Longueur {Lm:.1f} px. Hauteur VRAIE de cette asperge en mm : ").replace(",", "."))
-                calib["points"].append([Lm, v, couleur])
-                json.dump(calib, open(F_CALIB, "w"), indent=2)
-                print(f"  point ajouté ({len(calib['points'])}) ; modèle : {modele(calib)}")
-            except ValueError:
-                print("  annulé")
+            saisie = ("c", "")
         elif k == ord("e"):
             calib = {"points": []}
             json.dump(calib, open(F_CALIB, "w"))
             print("  étalonnage effacé")
         elif k == ord("m") and h_mm is not None:
-            txt = input(f"Mesure {h_mm:.2f} mm. Vraie hauteur (ENTRÉE si inconnue) : ").replace(",", ".").strip()
-            vraie = float(txt) if txt else None
-            w.writerow([time.strftime("%Y-%m-%d %H:%M:%S"), couleur, f"{np.median(hist):.2f}",
-                        f"{np.std(hist):.2f}", f"{h_mm:.2f}", vraie if vraie else "",
-                        f"{h_mm - vraie:+.2f}" if vraie else "", mod[0], mod[1]])
-            fcsv.flush()
-            print(f"  enregistré" + (f" : erreur {h_mm - vraie:+.2f} mm" if vraie else ""))
+            saisie = ("m", "")
         elif k == ord("s"):
             f = os.path.join(DOSSIER, f"photo_cote_{time.strftime('%H%M%S')}.png")
             cv2.imwrite(f, img)
