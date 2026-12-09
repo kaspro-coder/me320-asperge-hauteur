@@ -89,9 +89,14 @@ def mesurer(img, zone, s):
         return None, m
     ys, xs = np.nonzero(lab == i)
     pts = np.column_stack([xs, ys]).astype(np.float32)
-    c = pts.mean(0)
-    _, _, vt = np.linalg.svd(pts - c, full_matrices=False)
-    u = vt[0] if vt[0][1] > 0 else -vt[0]   # axe principal orienté vers le bas
+    # axe robuste (Huber) : les pixels parasites collés au bord pèsent peu
+    vx, vy, x0, y0 = cv2.fitLine(pts, cv2.DIST_HUBER, 0, 0.01, 0.01).ravel()
+    c = np.array([x0, y0], np.float32)
+    u = np.array([vx, vy], np.float32)
+    u = u if (u[1] > 0 or (u[1] == 0 and u[0] > 0)) else -u
+    perp = np.abs((pts - c) @ np.array([-u[1], u[0]]))
+    rayon = np.percentile(perp, 90)
+    pts = pts[perp <= rayon * 1.5 + 2]       # on ne garde que la bande de l'asperge
     t = (pts - c) @ u
     # extrémités robustes : on ignore 0,2 % des pixels isolés de chaque côté
     t0, t1 = np.percentile(t, 0.2), np.percentile(t, 99.8)
@@ -107,7 +112,7 @@ def mesurer(img, zone, s):
             return None, masque
     mesurer.raison = ""
     # la pointe est l'extrémité la plus FINE (moins de pixels dans les 12 % du bout)
-    d = 0.12 * (t1 - t0)
+    d = 0.04 * (t1 - t0)
     if np.count_nonzero(t < t0 + d) < np.count_nonzero(t > t1 - d):
         return (float(t1 - t0), haut, bas), masque          # pointe, base
     return (float(t1 - t0), bas, haut), masque
