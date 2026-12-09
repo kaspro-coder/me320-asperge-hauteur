@@ -14,3 +14,7 @@ dataset_synth/
 scitas/yolo_*.out
 sessions/
 archives/
+mesures_hsv.csv
+hsv_calib.json
+*_screenshot_*.png
+photo_cote_*.png
