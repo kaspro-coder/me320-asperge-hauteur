@@ -48,12 +48,16 @@ def charger_calib():
     return {"points": []}
 
 
+SOCLE_MM = {"verte": 0.0, "noire": 15.0}   # socle compté dans la silhouette (même couleur)
+
+
 def modele(calib):
+    """Longueur de silhouette (mm) = a*px + b ; hauteur = a*px + b - socle(couleur)."""
     pts = calib["points"]
     if not pts:
         return None
     px = np.array([p[0] for p in pts], float)
-    mm = np.array([p[1] for p in pts], float)
+    mm = np.array([p[1] + SOCLE_MM.get(p[2] if len(p) > 2 else "verte", 0.0) for p in pts], float)
     if len(pts) == 1 or np.ptp(px) < 5:
         a = float(np.mean(mm / px))
         return a, 0.0, None
@@ -113,8 +117,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--video", help="rejouer une vidéo au lieu de la caméra")
     ap.add_argument("--couleur", choices=list(SEUILS), default="verte")
+    ap.add_argument("--socle-mm", type=float, default=15.0, help="épaisseur du socle noir (mm)")
     ap.add_argument("--n", type=int, default=20, help="images pour la médiane")
     a = ap.parse_args()
+    SOCLE_MM["noire"] = a.socle_mm
     cfg = ah.charger_config()
     cap = cv2.VideoCapture(a.video) if a.video else \
         ah.ouvrir_camera(cfg["camera_index"], cfg["largeur_image"], cfg["hauteur_image"])
@@ -177,13 +183,13 @@ def main():
             nrm = np.array([-u[1], u[0]])
             for hmm, ep, coul_l, lg in ((77.5, 1, (200, 200, 200), 18), (82.5, 1, (200, 200, 200), 18),
                                         (80.0, 3, (0, 0, 255), 45)):
-                p = bas + (hmm - mod[1]) / mod[0] * u
+                p = bas + (hmm + SOCLE_MM[couleur] - mod[1]) / mod[0] * u
                 cv2.line(aff, tuple(np.int32(p - lg * nrm)), tuple(np.int32(p + lg * nrm)), coul_l, ep, cv2.LINE_AA)
                 if hmm == 80.0:
                     q = tuple(np.int32(p + (lg + 10) * nrm))
                     for ep2, c2 in ((5, (0, 0, 0)), (2, coul_l)):
                         cv2.putText(aff, "80 mm : au-dela = RECOLTE", q, cv2.FONT_HERSHEY_SIMPLEX, 0.6, c2, ep2)
-        lignes = [f"couleur : {couleur}   etalonnage : {len(calib['points'])} point(s)"
+        lignes = [f"couleur : {couleur} (socle {SOCLE_MM[couleur]:g} mm retire)   etalonnage : {len(calib['points'])} point(s)"
                   + (f"  (rms {mod[2]:.2f} mm)" if mod and mod[2] is not None else "")]
         h_mm = sig_mm = None
         if len(hist) >= max(5, a.n // 2):
@@ -191,7 +197,7 @@ def main():
             sig = float(1.2533 * np.std(hist) / np.sqrt(len(hist)))
             lignes.append(f"longueur : {Lm:.1f} px  (+/- {sig:.2f})")
             if mod:
-                h_mm = mod[0] * Lm + mod[1]
+                h_mm = mod[0] * Lm + mod[1] - SOCLE_MM[couleur]
                 sig_mm = abs(mod[0]) * max(sig, 0.3)
                 if h_mm - 2 * sig_mm > 81.25:
                     etat, coul = "RECOLTER (> 80)", (0, 200, 0)
