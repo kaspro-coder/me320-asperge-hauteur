@@ -48,7 +48,7 @@ def charger_calib():
     return {"points": []}
 
 
-SOCLE_MM = {"verte": 0.0, "noire": 15.0}   # socle compté dans la silhouette (même couleur)
+SOCLE_MM = {"verte": 0.0, "noire": 0.0}   # socle compté dans la silhouette (même couleur)
 
 
 def modele(calib):
@@ -117,7 +117,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--video", help="rejouer une vidéo au lieu de la caméra")
     ap.add_argument("--couleur", choices=list(SEUILS), default="verte")
-    ap.add_argument("--socle-mm", type=float, default=15.0, help="épaisseur du socle noir (mm)")
+    ap.add_argument("--socle-mm", type=float, default=0.0, help="épaisseur du socle noir (mm)")
     ap.add_argument("--n", type=int, default=20, help="images pour la médiane")
     a = ap.parse_args()
     SOCLE_MM["noire"] = a.socle_mm
