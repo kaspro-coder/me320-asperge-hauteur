@@ -14,7 +14,8 @@ partie cachée dans le socle et la perspective). Sauvé dans hsv_calib.json.
     ./.venv-ia/bin/python hsv_cote.py              # caméra de config_asperge.json
     ./.venv-ia/bin/python hsv_cote.py --video sessions/.../video.avi
 
-Touches : z nouvelle zone | v asperge verte | n asperge noire | c étalonner (hauteur connue)
+Touches : i inverser pointe/base (si la ligne 80 mm est du mauvais côté)
+          z nouvelle zone | v asperge verte | n asperge noire | c étalonner (hauteur connue)
           e effacer l'étalonnage | m enregistrer la mesure (vraie hauteur demandée) | s photo | q quitter
 Les curseurs de la fenêtre "HSV" règlent les seuils (masque affiché en petit).
 """
@@ -101,7 +102,11 @@ def mesurer(img, zone, s):
                               f"(socle ou piece de meme couleur collee) -> fond blanc ou zone plus large")
             return None, masque
     mesurer.raison = ""
-    return (float(t1 - t0), haut, bas), masque
+    # la pointe est l'extrémité la plus FINE (moins de pixels dans les 12 % du bout)
+    d = 0.12 * (t1 - t0)
+    if np.count_nonzero(t < t0 + d) < np.count_nonzero(t > t1 - d):
+        return (float(t1 - t0), haut, bas), masque          # pointe, base
+    return (float(t1 - t0), bas, haut), masque
 
 
 def main():
@@ -136,6 +141,7 @@ def main():
     w = csv.writer(fcsv)
     if nouveau:
         w.writerow(["date", "couleur", "longueur_px", "sigma_px", "h_mm", "vraie_mm", "erreur_mm", "a", "b"])
+    inverser = False
     saisie = None            # (action, texte tapé) : la hauteur se tape DANS la fenêtre
     while True:
         ok, img = cap.read()
@@ -150,7 +156,9 @@ def main():
         cv2.rectangle(aff, (x, y), (x + wz, y + hz), (255, 255, 0), 1)
         res, masque = (None, None) if wz == 0 else mesurer(img, zone, s)
         if res:
-            L, haut, bas = res
+            L, haut, bas = res                  # haut = POINTE, bas = BASE
+            if inverser:
+                haut, bas = bas, haut
             hist.append(L)
             cv2.line(aff, tuple(np.int32(haut)), tuple(np.int32(bas)), (0, 0, 255), 2)
             cv2.drawMarker(aff, tuple(np.int32(haut)), (0, 255, 255), cv2.MARKER_CROSS, 20, 2)
@@ -164,6 +172,17 @@ def main():
             vignette = cv2.resize(vignette, (min(ww, 400), hh))
             aff[aff.shape[0] - hh:, aff.shape[1] - vignette.shape[1]:] = vignette
         mod = modele(calib)
+        if res and mod and mod[0] > 0:
+            u = (haut - bas) / max(np.linalg.norm(haut - bas), 1e-6)
+            nrm = np.array([-u[1], u[0]])
+            for hmm, ep, coul_l, lg in ((77.5, 1, (200, 200, 200), 18), (82.5, 1, (200, 200, 200), 18),
+                                        (80.0, 3, (0, 0, 255), 45)):
+                p = bas + (hmm - mod[1]) / mod[0] * u
+                cv2.line(aff, tuple(np.int32(p - lg * nrm)), tuple(np.int32(p + lg * nrm)), coul_l, ep, cv2.LINE_AA)
+                if hmm == 80.0:
+                    q = tuple(np.int32(p + (lg + 10) * nrm))
+                    for ep2, c2 in ((5, (0, 0, 0)), (2, coul_l)):
+                        cv2.putText(aff, "80 mm : au-dela = RECOLTE", q, cv2.FONT_HERSHEY_SIMPLEX, 0.6, c2, ep2)
         lignes = [f"couleur : {couleur}   etalonnage : {len(calib['points'])} point(s)"
                   + (f"  (rms {mod[2]:.2f} mm)" if mod and mod[2] is not None else "")]
         h_mm = sig_mm = None
@@ -233,6 +252,9 @@ def main():
             hist.clear()
         elif k == ord("c") and len(hist) >= 5:
             saisie = ("c", "")
+        elif k == ord("i"):
+            inverser = not inverser
+            print("  pointe et base inversées" if inverser else "  pointe/base automatiques")
         elif k == ord("e"):
             calib = {"points": []}
             json.dump(calib, open(F_CALIB, "w"))
