@@ -111,7 +111,7 @@ def mesurer(img, zone, s):
                               f"(socle ou piece de meme couleur collee) -> fond blanc ou zone plus large")
             return None, masque
     mesurer.raison = ""
-    # la pointe est l'extrémité la plus FINE (moins de pixels dans les 12 % du bout)
+    # la pointe est l'extrémité la plus FINE (moins de pixels dans les 4 % du bout)
     d = 0.04 * (t1 - t0)
     if np.count_nonzero(t < t0 + d) < np.count_nonzero(t > t1 - d):
         return (float(t1 - t0), haut, bas), masque          # pointe, base

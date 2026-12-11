@@ -1,7 +1,119 @@
-# ME-320 – Hauteur des asperges par webcam en vue de dessus
+# ME-320 – Hauteur des asperges par webcam
 
-> **Session sur le vrai dispositif (30 min) : suivre [PROTOCOLE_SESSION.md](PROTOCOLE_SESSION.md)** —
-> `session_robot.py` enregistre tout, `analyse_session.py` recalibre et donne la précision après coup.
+> **Méthode actuelle : vue de côté avec seuillage de couleur HSV (`hsv_cote.py`), section 0 ci-dessous.**
+> Elle correspond au montage réel : la webcam est fixée sur le robot, près de la pince, et voit
+> l'asperge de côté. Les sections 1 à 10 décrivent l'**ancienne méthode en vue de dessus**
+> (parallaxe et marqueurs ArUco), conservée pour référence.
+
+## 0. Méthode actuelle : mesure en vue de côté (`hsv_cote.py`)
+
+### Principe
+
+Vue de côté, la hauteur de l'asperge se lit directement dans l'image : c'est la longueur de sa
+silhouette, de la sortie du socle jusqu'à la pointe.
+
+1. Une **zone** tracée à la souris délimite l'asperge.
+2. Dans cette zone, les pixels de la couleur de l'asperge (**seuils HSV**, verte ou noire) forment
+   un masque. Le programme garde la plus grande silhouette.
+3. Il trace l'**axe** de la silhouette par une droite robuste (Huber), qui ignore les pixels
+   parasites collés au bord. La **longueur en pixels** se mesure le long de cet axe.
+4. La longueur est la **médiane des 20 dernières images**, ce qui réduit le bruit à une fraction
+   de pixel. Le montage réel donne environ 8 px par mm.
+5. Un **étalonnage** sur des asperges de hauteur connue convertit les pixels en mm :
+   - avec 1 point : un simple facteur d'échelle, `h = a × px` ;
+   - avec 2 points ou plus : une droite `h = a × px + b`, qui absorbe la partie cachée dans
+     le socle et la perspective.
+6. **Décision** : on récolte si `h − 2σ > 81,25 mm`, et on laisse si `h + 2σ < 81,25 mm`.
+   Sinon, c'est **INCERTAIN**. Le seuil de 81,25 mm se trouve à mi-chemin entre 80 et 82,5.
+
+À l'écran, un **trait rouge perpendiculaire à l'asperge** marque **80 mm depuis la base** :
+si la pointe le dépasse, on récolte. Deux traits gris fins marquent 77,5 et 82,5 mm.
+
+### Montage
+
+- **Webcam fixée sur le robot**, sans jeu. L'asperge doit être vue de profil, à peu près
+  perpendiculaire à l'axe de la caméra. Dans l'image, elle peut être horizontale : ce n'est pas
+  un problème.
+- **Le robot doit s'arrêter toujours à la même distance du socle.** L'échelle en pixels par mm
+  dépend de cette distance : 1 cm d'écart change la mesure d'environ 4 %, soit environ 3 mm.
+- **Fond clair derrière la pointe.** L'asperge noire se confond avec les pièces noires du robot,
+  comme la pince. Colle un papier blanc ou jaune derrière la pointe, dans l'image.
+- La plaque du socle, gris foncé et brillante, n'entre pas dans le masque « noir ». La mesure
+  part donc de la **surface du socle**, ce qui est exactement la référence de hauteur. C'est
+  pour ça que `--socle-mm` vaut 0 par défaut.
+
+### Lancer
+
+```bash
+cd ~/Documents/apserge
+./.venv-ia/bin/python hsv_cote.py --couleur noire     # ou --couleur verte
+```
+
+Le programme utilise la caméra de `config_asperge.json`. Sous Linux, la webcam USB est
+retrouvée automatiquement si son numéro change.
+
+1. **Trace la zone** à la souris autour de l'asperge, plus large qu'elle, avec du fond tout
+   autour, puis appuie sur **ENTRÉE** ou **ESPACE**. Ne touche pas à **c** à ce moment-là :
+   ça annule la sélection.
+2. Vérifie le **masque**, en petit en bas à droite : seule l'asperge doit y apparaître en blanc.
+   Sinon, règle les curseurs de la fenêtre « HSV ».
+3. Vérifie les **croix** : la **jaune** doit être sur la **pointe**, la **magenta** sur la
+   **base**, à la sortie du socle. Si elles sont inversées, appuie sur **i** : le choix est
+   retenu, même après un redémarrage.
+4. **Étalonne**, robot arrêté à sa position de mesure :
+   - asperge noire de 90 mm en place : **c**, tape `90`, puis **ENTRÉE** ;
+   - asperge verte de 80 mm, **au même endroit** : **v**, **z** pour retracer la zone, puis
+     **c**, tape `80`, puis **ENTRÉE**.
+
+   Avec deux points, la ligne des 80 mm est juste. À partir de trois points, la précision
+   s'affiche (« rms … mm »).
+5. **Mesure** : la hauteur s'affiche en direct, avec RECOLTER, LAISSER ou INCERTAIN. Pour
+   l'enregistrer avec la vraie hauteur : **m**, tape la hauteur (ou ENTRÉE si elle est
+   inconnue), puis **ENTRÉE**.
+
+### Touches
+
+| Touche | Effet |
+|---|---|
+| **z** | retracer la zone |
+| **v** / **n** | asperge **verte** / **noire** (seuils HSV par défaut de cette couleur) |
+| **i** | inverser la pointe et la base, choix mémorisé |
+| **c** | étalonner : taper la vraie hauteur dans la fenêtre, puis ENTRÉE (ÉCHAP annule) |
+| **m** | enregistrer la mesure dans `mesures_hsv.csv`, avec la vraie hauteur si on la connaît |
+| **e** | effacer l'étalonnage |
+| **s** | photo brute (`photo_cote_*.png`) |
+| **q** | quitter (l'étalonnage est sauvegardé) |
+
+**N'utilise pas les boutons de la barre d'outils** en haut de la fenêtre : ce sont ceux
+d'OpenCV, pas ceux du programme.
+
+### Messages
+
+| Message | Signification / que faire |
+|---|---|
+| `pas de silhouette stable` | aucune silhouette de la couleur choisie : vérifie la couleur (**v**/**n**), la zone (**z**) et les curseurs HSV |
+| `COUPE au bord de la zone` | la silhouette touche le bord de la zone : elle continue sur une pièce de même couleur (pince, socle). Agrandis la zone ou mets un fond clair. **Aucune mesure n'est donnée**, plutôt qu'une mesure fausse |
+| `pas etalonne` | aucun point d'étalonnage : **c** + hauteur connue |
+| `HAUTEUR : … INCERTAIN` | trop proche de 80 mm pour décider avec cette incertitude : on laisse l'asperge |
+
+### Fichiers
+
+| Fichier | Contenu |
+|---|---|
+| `hsv_cote.py` | le programme |
+| `hsv_calib.json` | étalonnage (points px → mm, base mémorisée), propre au montage, pas sur GitHub |
+| `mesures_hsv.csv` | mesures enregistrées avec **m**, avec l'erreur quand la vraie hauteur est connue |
+
+Options : `--couleur verte|noire`, `--socle-mm X` (épaisseur à retirer si le socle est
+compté dans la silhouette), `--n 20` (nombre d'images pour la médiane), `--video fichier.avi`
+(rejouer une vidéo au lieu de la caméra).
+
+---
+
+# Ancienne méthode : vue de dessus (parallaxe + ArUco)
+
+> Session sur le dispositif avec cette méthode : [PROTOCOLE_SESSION.md](PROTOCOLE_SESSION.md)
+> (`session_robot.py` enregistre tout, `analyse_session.py` recalibre après coup).
 
 ## 1. Principe : pourquoi ça marche avec une seule webcam
 
